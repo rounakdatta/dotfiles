@@ -489,8 +489,8 @@ in
         hopkins.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "hopkins";
-          rev = "9b25dfc2551ad00b3de0e47aabfc4a91f59b57e7"; # v0.5.0, with v0.4.5's one sidebar row (hopkins#6 head)
-          hash = "sha256-2Uv1KiR2JMcsrQdB0gd5Mq74mNNUEbYZkWB3tXYXSFs=";
+          rev = "1534624b6fd4aa5ada77cf4bdb3d0fae087012dc"; # v0.5.1: a done task's run tabs close by themselves (hopkins#8 head)
+          hash = "sha256-ZtDNwa0vmCgWX9f6+7jyVvTv2UYYpArfdJZ2eRuSzts=";
         };
       };
 
