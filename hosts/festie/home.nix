@@ -489,8 +489,8 @@ in
         hopkins.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "hopkins";
-          rev = "9b25dfc2551ad00b3de0e47aabfc4a91f59b57e7"; # v0.5.0, with v0.4.5's one sidebar row (hopkins#6 head)
-          hash = "sha256-2Uv1KiR2JMcsrQdB0gd5Mq74mNNUEbYZkWB3tXYXSFs=";
+          rev = "2a9eb0a3d34ef84ed91e20872fe4195945e022aa"; # v0.5.2: recurring tasks, as one row (hopkins#9 head); includes 0.5.1
+          hash = "sha256-QB9C8QfL4PJiGw+PUXERpcmLK666nMyC5Om6zQmK5WE=";
         };
       };
 
