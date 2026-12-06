@@ -290,6 +290,33 @@ let
   # Every lifecycle event runs the same tracker command.
   trackerHook = [{ type = "command"; command = sessionTrackerCmd; }];
 
+  # --- Account-email guard (every host) ---
+  # Claude Code (2.1.317+) has a built-in privacy check, cc-plugin-privacy,
+  # that stops any shell or web call whose input holds the signed-in account's
+  # email address and waits for a person to approve it, in every permission
+  # mode, bypass included. An agent working unattended then sits on that card
+  # until someone taps it. This hook denies exactly those calls first, at once,
+  # with an instruction (carry on with a placeholder such as test@example.com),
+  # so the agent keeps going. When the person really asked for their address,
+  # the agent repeats the call and gets the built-in card: one tap.
+  #
+  # It mirrors the built-in check, reads the address at run time (none is
+  # stored here), costs an ordinary call ~15 ms of bash, and fails open: any
+  # problem lets the call through to the built-in check. Sub-agents get no
+  # repeat. Tests and a mutation check: account-email-guard/.
+  accountEmailGuard = pkgs.writeShellScript "claude-account-email-guard" ''
+    PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gnugrep ]}''${PATH:+:$PATH}
+    CLAUDE_EMAIL_GUARD_PYTHON=''${CLAUDE_EMAIL_GUARD_PYTHON:-${pkgs.python3}/bin/python3}
+    CLAUDE_EMAIL_GUARD_PY=''${CLAUDE_EMAIL_GUARD_PY:-${./account-email-guard/claude_account_email_guard.py}}
+    ${builtins.readFile ./account-email-guard/claude-account-email-guard}
+  '';
+  accountEmailGuardHook = {
+    # The tools the built-in check covers, plus the file tools, so a denied
+    # agent can't just move the address into a script.
+    matcher = "^(Bash|Monitor|PowerShell|Tmux|WebFetch|WebSearch|WebBrowser|Write|Edit|MultiEdit|NotebookEdit)$";
+    hooks = [{ type = "command"; command = "${accountEmailGuard}"; timeout = 10; }];
+  };
+
   # --- Permission mode: one decision, two vocabularies ---
   # Claude runs two ways on festie, and each reads a DIFFERENT file under a
   # DIFFERENT key name for the same concept:
@@ -432,7 +459,8 @@ let
       # pane). PostToolUse clears it back to "working" once you've answered.
       # (Hooks for the built-in AskUserQuestion tool are undocumented but confirmed
       # to fire — verified live via ~/.cache/claude-sessions.)
-      PreToolUse = lib.optionals isDarwin [{ matcher = "AskUserQuestion"; hooks = trackerHook; }];
+      PreToolUse = [ accountEmailGuardHook ]
+        ++ lib.optionals isDarwin [{ matcher = "AskUserQuestion"; hooks = trackerHook; }];
       UserPromptSubmit = lib.optionals isDarwin [{ hooks = trackerHook; }];
       Stop = lib.optionals isDarwin [{ hooks = trackerHook; }];
       Notification = lib.optionals isDarwin [{ matcher = "idle_prompt"; hooks = trackerHook; }];
@@ -767,6 +795,12 @@ in
   home.file.".claude/settings.json" = {
     text = builtins.toJSON claudeSettings;
   };
+
+  # The guard's other half (see accountEmailGuard): the instruction that keeps
+  # agents from putting the address into calls in the first place. Its own file
+  # in ~/.claude/rules, which Claude Code loads into every session, so no host's
+  # own ~/.claude/CLAUDE.md is touched.
+  home.file.".claude/rules/account-email.md".source = ./account-email-guard/account-email.md;
 
   # Ensure the .claude directory has correct permissions
   home.activation.createClaudeDirectory = lib.hm.dag.entryBefore [ "writeBoundary" ] ''
