@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# claude-account-email-guard: Claude Code PreToolUse hook, fast path.
+#
+# Claude Code's built-in privacy check (cc-plugin-privacy) stops a shell or web
+# call whose input holds the signed-in account's email address and waits for the
+# person to approve it, which stalls unattended agents. This hook denies those
+# calls first, at once, with an instruction, so the agent carries on without the
+# address. The decision lives in the Python next to this file; bash only decides
+# whether Python is needed at all, so an ordinary call costs ~15 ms.
+#
+# Fails open: every path exits 0, and any problem means "no opinion", so the
+# call goes ahead and Claude Code's own check still applies.
+
+exec 2>/dev/null # nothing on stderr: Claude Code would show it as hook noise
+in=$(cat) || exit 0
+case $in in
+  *@* | *%40*) ;;
+  *) exit 0 ;;
+esac
+
+# The account's own address, read at run time from the config of the Claude
+# Code process this hook runs under (the same file its /status reads).
+conf=$HOME/.claude.json
+[ -n "${CLAUDE_CONFIG_DIR:-}" ] && conf=$CLAUDE_CONFIG_DIR/.claude.json
+[ -r "$conf" ] || exit 0
+cfg=$(<"$conf")
+re='"emailAddress"[[:space:]]*:[[:space:]]*"([^"@]+@[^"]+)"'
+[[ $cfg =~ $re ]] || exit 0
+addr=${BASH_REMATCH[1],,}
+
+grep -qiF -e "$addr" -e "${addr/@/%40}" <<<"$in" 2>/dev/null || exit 0
+
+py=${CLAUDE_EMAIL_GUARD_PY:-${BASH_SOURCE[0]%/*}/claude_account_email_guard.py}
+"${CLAUDE_EMAIL_GUARD_PYTHON:-python3}" -I -S "$py" <<<"$in" 2>/dev/null
+exit 0
