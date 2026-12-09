@@ -97,6 +97,12 @@
       enable = true;
     };
 
+    # Lyric's aha CLI and its skills; see configs/aha. Bump `rev` to update.
+    lyric-aha = {
+      enable = true;
+      rev = "c081fb0731526bb5b70ec99915bf1b754cf9db8d";
+    };
+
     htop = {
       enable = true;
       settings.color_scheme = 6;

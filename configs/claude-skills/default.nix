@@ -93,13 +93,15 @@ in
           enabled="true"
           destinations="$SKILLS_DIR"
           source=""
+          links=""
 
           # Optional skill metadata:
           # {
           #   "enabled": true,
           #   "global": false,
           #   "roots": ["~/work/byoc"],
-          #   "source": "https://github.com/owner/repo/tree/main/path/to/skill"
+          #   "source": "https://github.com/owner/repo/tree/main/path/to/skill",
+          #   "links": { "~/.claude/skill-assets/<skill>": "scripts" }
           # }
           #
           # Legacy "destinations" is still supported for exact install paths.
@@ -148,6 +150,7 @@ in
             fi
 
             source="$("$JQ_BIN" -r '.source // empty' "$manifest" 2>/dev/null || true)"
+            links="$("$JQ_BIN" -r '(.links // {}) | to_entries[] | "\(.key)\t\(.value)"' "$manifest" 2>/dev/null || true)"
           fi
 
           if [ -n "$source" ]; then
@@ -224,6 +227,23 @@ in
             target="$destination/$skill_name"
             ln -sfn "$resolved_skill_dir" "$target"
             echo "$target" >> "$MANAGED_LINKS_FILE"
+          done
+
+          # Extra links into the skill's own directory. The aha skills
+          # (lyric-tech/claude-plugins-devops) call their scripts at a fixed
+          # ~/.claude/skill-assets/<skill>/ path that only aha's own installer
+          # used to create. A real file or directory there is never replaced:
+          # `ln -sfn` onto a directory would nest the link inside it instead.
+          printf '%s\n' "$links" | while IFS="$(printf '\t')" read -r link_path link_rel; do
+            [ -n "$link_path" ] || continue
+            link_path="$(expand_path "$link_path")"
+            if [ -e "$link_path" ] && [ ! -L "$link_path" ]; then
+              echo "Not linking $link_path for $skill_name: a real file or directory is there"
+              continue
+            fi
+            mkdir -p "$(dirname "$link_path")"
+            ln -sfn "$resolved_skill_dir/$link_rel" "$link_path"
+            echo "$link_path" >> "$MANAGED_LINKS_FILE"
           done
         done < <(
           if [ -d "$CACHE_DIR" ]; then
