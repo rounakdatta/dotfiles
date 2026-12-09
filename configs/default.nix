@@ -19,6 +19,7 @@
     ./go
     ./cargo
     ./mic
+    ./aha
     ./claude-skills
     ./agents
     ./timezone

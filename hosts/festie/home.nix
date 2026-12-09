@@ -553,5 +553,11 @@ in
     lyric-mic = {
       enable = true;
     };
+
+    # Lyric's aha CLI and its skills; see configs/aha. Bump `rev` to update.
+    lyric-aha = {
+      enable = true;
+      rev = "7c97675ac5077e80eda689a984e82290ae82457d";
+    };
   };
 }

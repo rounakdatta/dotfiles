@@ -552,6 +552,28 @@ let
   };
   bearerFromPass = entry: "${mcpPassBearer}/bin/mcp-pass-bearer ${entry}";
 
+  # Grafana's MCP server reads its URL and token from the environment. The
+  # launchers used to set both as bare `VAR=…` lines inside `bash -c`, which
+  # never exports them: mcp-grafana saw neither and fell back to
+  # http://localhost:3000, so both servers were dead from 11-14 on while looking
+  # configured. This exports them, takes pass's line 1 only (the entries carry
+  # notes after the token), and refuses to start on an empty token rather than
+  # connect anonymously. The tokens rotate monthly (helm-charts-v2
+  # admin-ops-grafana.yml mails new ones on the 1st), see configs/aha.
+  grafanaMcp = pkgs.writeShellApplication {
+    name = "grafana-mcp";
+    runtimeInputs = with pkgs; [ gnused uv ];
+    text = ''
+      token="$(pass show "$2" | sed -n 1p)"
+      if [ -z "$token" ]; then
+        echo "grafana-mcp: the first line of $2 is empty (or pass is locked)" >&2
+        exit 1
+      fi
+      export GRAFANA_URL="$1" GRAFANA_SERVICE_ACCOUNT_TOKEN="$token"
+      exec uvx mcp-grafana@1.6.1 -t stdio -debug
+    '';
+  };
+
   # Single MCP inventory for clarity:
   # - `global` -> merged into ~/.claude.json (user-level)
   # - `projectLocal` -> written into <path>/.mcp.json (directory-level)
@@ -687,32 +709,12 @@ let
   # Shared by ~/work and ~/work/byoc, see the note above.
   lyricWorkMcpServers = {
     notprod-grafana-lyric = {
-      command = "bash";
-      args = [
-        "-c"
-        ''
-          GRAFANA_URL="https://notprod-grafana.lyric.tech"
-          GRAFANA_SERVICE_ACCOUNT_TOKEN="$(pass show api-keys/notprod-grafana-lyric)"
-
-          exec uvx mcp-grafana@1.6.1 \
-            -t stdio \
-            -debug
-        ''
-      ];
+      command = "${grafanaMcp}/bin/grafana-mcp";
+      args = [ "https://notprod-grafana.lyric.tech" "api-keys/notprod-grafana-lyric" ];
     };
     prod-grafana-lyric = {
-      command = "bash";
-      args = [
-        "-c"
-        ''
-          GRAFANA_URL="https://prod-grafana.lyric.tech/"
-          GRAFANA_SERVICE_ACCOUNT_TOKEN="$(pass show api-keys/prod-grafana-lyric)"
-
-          exec uvx mcp-grafana@1.6.1 \
-            -t stdio \
-            -debug
-        ''
-      ];
+      command = "${grafanaMcp}/bin/grafana-mcp";
+      args = [ "https://prod-grafana.lyric.tech" "api-keys/prod-grafana-lyric" ];
     };
     notprod-lyric-deploy = {
       command = "mic";
