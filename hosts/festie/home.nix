@@ -557,7 +557,7 @@ in
     # Lyric's aha CLI and its skills; see configs/aha. Bump `rev` to update.
     lyric-aha = {
       enable = true;
-      rev = "c081fb0731526bb5b70ec99915bf1b754cf9db8d";
+      rev = "bc82db928a22266f0f3ae71d645999f0a1f2e47b";
     };
   };
 }
