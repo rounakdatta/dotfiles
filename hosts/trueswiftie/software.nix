@@ -186,7 +186,6 @@ in
       "google-chrome"
       "nextcloud"
       "vlc"
-      "intellij-idea-ce"
       "etcher"
       "bluesnooze"
       "brave-browser"
@@ -201,7 +200,6 @@ in
       "keka"
       "krita"
       "microsoft-office"
-      "postman"
       "scroll-reverser"
       "slack"
       "spotify"
@@ -216,7 +214,6 @@ in
       "mongodb-compass"
       "stremio"
       "zoom"
-      "grok-build-app" # Cursor, now Grok Build; when in the AI generation, do as the generationalists do
       "steam"
       "jdownloader"
       # coding will never be the same again
@@ -234,7 +231,6 @@ in
       "android-commandlinetools"
       "flutter"
       "handy" # fast, fast STT
-      "whatsapp"
       "vysor"
       {
         name = "llama-app";
@@ -245,7 +241,6 @@ in
       "google-drive"
       "rana-gmbh/netfluss/netfluss"
       "alienator88-sentinel"
-      "supercmdlabs/supercmd/supercmd"
     ];
 
     # `mas search <>` can help pinpoint package name
