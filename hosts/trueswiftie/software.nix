@@ -156,12 +156,16 @@
       "flutter"
       "handy" # fast, fast STT
       "vysor"
+      # r/LocalLLaMA ftw. Llama, formerly LlamaBarn (ggml-org/Llama-macOS).
+      # greedy: brew skips casks that update themselves, but the app's updater
+      # can't cross the rename, so without it LlamaBarn stays on 0.31.1 forever.
       {
         name = "llama-app";
         args = {
           appdir = "~/Applications";
         };
-      } # r/LocalLLaMA ftw
+        greedy = true;
+      }
       "google-drive"
       "rana-gmbh/netfluss/netfluss"
       "alienator88-sentinel"
