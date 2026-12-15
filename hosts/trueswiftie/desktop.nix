@@ -9,13 +9,16 @@ let
   menuBarApps = [ "BetterDisplay" "Nextcloud" "Netfluss" ];
 
   # Apps that keep running but stay out of the menu bar. macOS 26 stores each
-  # "Allow in the Menu Bar" switch in the app's own preferences, keyed by the
-  # name of its status item (Item-0 for the first one).
-  hiddenFromMenuBar = [
-    "com.tinyspeck.slackmacgap" # Slack
-    "com.jumpcloud.jcagent-tray" # JumpCloud, Lyric's MDM agent
-    "com.google.Chrome" # shown while background apps run
-  ];
+  # "Allow in the Menu Bar" switch in the app's own preferences, keyed by its
+  # status item's name: Item-0 unless the app names it. A running app may not
+  # notice a change until it restarts.
+  hiddenFromMenuBar = {
+    # Slack names its icon with the UUID it keeps, base64-encoded, in
+    # ~/Library/Application Support/Slack/tray_uuid_v1 (created on first run).
+    "com.tinyspeck.slackmacgap" = "c348f22c-d9d9-40d4-8685-b8a77bdd90f3";
+    "com.jumpcloud.jcagent-tray" = "Item-0"; # JumpCloud, Lyric's MDM agent
+    "com.google.Chrome" = "Item-0"; # shown while background apps run
+  };
 
   # Login items whose app no longer exists, such as Hammerspoon's once
   # Homebrew has removed the app.
@@ -66,8 +69,9 @@ in
     ShowSeconds = false;
   };
 
-  system.defaults.CustomUserPreferences = lib.genAttrs hiddenFromMenuBar
-    (_: { "NSStatusItem VisibleCC Item-0" = false; }) // {
+  system.defaults.CustomUserPreferences = lib.mapAttrs
+    (_: item: { "NSStatusItem VisibleCC ${item}" = false; })
+    hiddenFromMenuBar // {
     # macOS 26 reads menu bar visibility from these keys. nix-darwin's
     # controlcenter options write the older ByHost keys, which it ignores.
     "com.apple.controlcenter" = {
