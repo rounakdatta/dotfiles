@@ -25,7 +25,6 @@
     ./timezone
     ./veans
     ./atuin
-    ./hammerspoon
     ./screensaver
     ./bookshelf
   ];

@@ -1,9 +1,7 @@
 // Claude Pets screen saver
 //
-// The lock/idle-screen counterpart to the Hammerspoon desk-pet overlay. It
-// reads the very same registry the overlay does — ~/.cache/claude-sessions,
-// written by the claude-session-tracker hook (see configs/claude) — and draws
-// the same two squads of Claude Code bots:
+// Reads ~/.cache/claude-sessions, written by the claude-session-tracker hook
+// (see configs/claude), and draws two squads of Claude Code bots:
 //
 //   * WAITING (orange, across the top) — sessions needing you (attention/asking),
 //     bobbing gently.
@@ -15,8 +13,8 @@
 // read the registry by absolute path (the host carries broad file entitlements,
 // confirmed to allow this).
 //
-// Nix bundles claudecode-color.png / claudecode-gray.png (shared with the
-// Hammerspoon overlay) into Contents/Resources, loaded by name below.
+// Nix bundles claudecode-color.png / claudecode-gray.png into
+// Contents/Resources, loaded by name below.
 
 #import <ScreenSaver/ScreenSaver.h>
 #import <Cocoa/Cocoa.h>
