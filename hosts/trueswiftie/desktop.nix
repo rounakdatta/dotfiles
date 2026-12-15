@@ -8,6 +8,15 @@ let
   # this list, not each app's own "open at login" toggle, decides what runs.
   menuBarApps = [ "BetterDisplay" "Nextcloud" "Netfluss" ];
 
+  # Apps that keep running but stay out of the menu bar. macOS 26 stores each
+  # "Allow in the Menu Bar" switch in the app's own preferences, keyed by the
+  # name of its status item (Item-0 for the first one).
+  hiddenFromMenuBar = [
+    "com.tinyspeck.slackmacgap" # Slack
+    "com.jumpcloud.jcagent-tray" # JumpCloud, Lyric's MDM agent
+    "com.google.Chrome" # shown while background apps run
+  ];
+
   # Login items whose app no longer exists, such as Hammerspoon's once
   # Homebrew has removed the app.
   pruneLoginItems = pkgs.writeText "prune-login-items.applescript" ''
@@ -57,7 +66,8 @@ in
     ShowSeconds = false;
   };
 
-  system.defaults.CustomUserPreferences = {
+  system.defaults.CustomUserPreferences = lib.genAttrs hiddenFromMenuBar
+    (_: { "NSStatusItem VisibleCC Item-0" = false; }) // {
     # macOS 26 reads menu bar visibility from these keys. nix-darwin's
     # controlcenter options write the older ByHost keys, which it ignores.
     "com.apple.controlcenter" = {
@@ -75,7 +85,7 @@ in
       menuBarMode = "rates";
       menuBarUploadTextColor = "system";
       menuBarDownloadTextColor = "system";
-      menuBarDecimals = 0;
+      menuBarDecimals = 10; # whole numbers; 0 means "Auto" (up to two decimals)
       menuBarVPNIndicator = "off";
       menuBarShowCountryFlag = false;
       menuBarLinkIndicator = false;
