@@ -3,9 +3,9 @@ let
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
 
   # Build the ClaudePets.saver bundle: an ObjC ScreenSaverView (claude-pets.m)
-  # compiled against Cocoa + ScreenSaver, plus the two bot logos shared with the
-  # Hammerspoon overlay (configs/hammerspoon). Code signing is deferred to the
-  # activation step below, where the system codesign signs the copy in place.
+  # compiled against Cocoa + ScreenSaver, plus the two bot logos next to this
+  # file. Code signing is deferred to the activation step below, where the
+  # system codesign signs the copy in place.
   claudePetsSaver = pkgs.stdenv.mkDerivation {
     pname = "claude-pets-screensaver";
     version = "1.0";
@@ -25,8 +25,8 @@ let
       mkdir -p "$c/MacOS" "$c/Resources"
       cp ClaudePets "$c/MacOS/ClaudePets"
       cp ${./Info.plist} "$c/Info.plist"
-      cp ${../hammerspoon/claudecode-color.png} "$c/Resources/claudecode-color.png"
-      cp ${../hammerspoon/claudecode-gray.png} "$c/Resources/claudecode-gray.png"
+      cp ${./claudecode-color.png} "$c/Resources/claudecode-color.png"
+      cp ${./claudecode-gray.png} "$c/Resources/claudecode-gray.png"
       runHook postInstall
     '';
   };

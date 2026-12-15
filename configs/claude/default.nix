@@ -215,15 +215,14 @@ let
     text = claudeWrapperScript;
   };
 
-  # --- Live session tracker (drives the Hammerspoon desk-pet) ---
+  # --- Live session tracker (drives the Claude Pets screensaver) ---
   # On each lifecycle hook, upsert ~/.cache/claude-sessions/<session_id>.json so
-  # the desk-pet overlay can show which sessions are waiting on you. Producers are
-  # these hooks; the consumer (configs/hammerspoon) just reads the directory.
+  # the screensaver can show which sessions are waiting on you. Producers are
+  # these hooks; the consumer (configs/screensaver) just reads the directory.
   # State contract:
   #   attention  Stop / idle_prompt — finished, your move
   #   asking     PreToolUse(AskUserQuestion) — blocked on a question (urgent)
   #   working    UserPromptSubmit / PostToolUse;   idle  SessionStart
-  #   seen       written by the consumer on clear-on-arrival (not by this hook)
   # Stop + Notification(idle_prompt) and the AskUserQuestion hooks all fire under
   # bypassPermissions. Captures $TMUX_PANE from the env to locate the pane.
   # Always exits 0 so a hook can never wedge a session.
@@ -449,14 +448,14 @@ let
     # no hooks at all rather than a set of empty ones.
     hooks = lib.filterAttrs (_: groups: groups != [ ]) {
       # Live session tracking (see claudeSessionTracker above). Every event
-      # upserts the per-session state file the desk-pet (configs/hammerspoon)
+      # upserts the per-session state file the screensaver (configs/screensaver)
       # reads -- its ONLY consumer, and a macOS one. Anywhere else nothing reads
       # ~/.cache/claude-sessions, and each run (~90 ms) sat on every prompt, turn
       # end and notification for nothing, so these are darwin-only.
       #
       # PreToolUse on AskUserQuestion => "asking": Claude is blocked on a question,
-      # the most urgent "needs you" signal (the bot bounces even in the focused
-      # pane). PostToolUse clears it back to "working" once you've answered.
+      # the most urgent "needs you" signal. PostToolUse clears it back to
+      # "working" once you've answered.
       # (Hooks for the built-in AskUserQuestion tool are undocumented but confirmed
       # to fire — verified live via ~/.cache/claude-sessions.)
       PreToolUse = [ accountEmailGuardHook ]
