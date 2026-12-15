@@ -58,7 +58,11 @@
   '';
 
   system.activationScripts.extraActivation.text = ''
-    # there's no going back from Apple Silicon
-    softwareupdate --install-rosetta --agree-to-license
+    # there's no going back from Apple Silicon. Only when Rosetta is missing:
+    # softwareupdate reinstalls it on every switch otherwise, printing Apple's
+    # "Package Authoring Error" and the license banner each time.
+    if ! /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
+      softwareupdate --install-rosetta --agree-to-license
+    fi
   '';
 }

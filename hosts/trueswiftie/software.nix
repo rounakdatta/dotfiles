@@ -187,7 +187,7 @@ in
       "nextcloud"
       "vlc"
       "intellij-idea-ce"
-      "balenaetcher"
+      "etcher"
       "bluesnooze"
       "brave-browser"
       "chromium"
@@ -216,7 +216,7 @@ in
       "mongodb-compass"
       "stremio"
       "zoom"
-      "cursor" # when in the AI generation, do as the generationalists do
+      "grok-build-app" # Cursor, now Grok Build; when in the AI generation, do as the generationalists do
       "steam"
       "jdownloader"
       # coding will never be the same again
@@ -237,7 +237,7 @@ in
       "whatsapp"
       "vysor"
       {
-        name = "llamabarn";
+        name = "llama-app";
         args = {
           appdir = "~/Applications";
         };
