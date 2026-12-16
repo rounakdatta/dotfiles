@@ -14,15 +14,20 @@
 //     the chat ran elsewhere before, and gets a tool that reads those earlier
 //     transcripts in full (server/transcripts.ts). Paseo itself hands over
 //     only a condensed tail.
+//   - Codex's usage and sign-in are kept in ~/.cache/codex-usage/usage.json,
+//     where the status page reads them, as it does the Claude accounts' from
+//     the account switcher's cache (server/codex-usage.ts).
 //
-// All of it goes in as instructions appended at each session open, plus that
-// one hook; nothing else is written into Codex's or Claude Code's config.
+// What the agents get goes in as instructions appended at each session open,
+// plus that one hook; nothing else is written into Codex's or Claude Code's
+// config.
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { trustOwnHooks } from "./server/codex-hooks.ts";
+import { reportUsage } from "./server/codex-usage.ts";
 import { instructionsText, startupFiles } from "./server/instructions.ts";
 import { memorySection } from "./server/memory.ts";
 import { earlierSessions, listSessions, locate, readEarlier, type Located } from "./server/transcripts.ts";
@@ -31,6 +36,7 @@ const HOME = homedir();
 const CLAUDE_DIR = path.join(HOME, ".claude");
 const CODEX_HOME = process.env.CODEX_HOME || path.join(HOME, ".codex");
 const PASEO_HOME = process.env.PASEO_HOME || path.join(HOME, ".paseo");
+const USAGE_FILE = path.join(HOME, ".cache", "codex-usage", "usage.json");
 
 // Claude Code has its own memory and instructions; these get Claude Code's.
 const CODEX_LIKE = new Set(["codex"]);
@@ -97,10 +103,11 @@ async function trustHooks(): Promise<void> {
 
 export default function contribute(server: PluginServerContext) {
   void trustHooks();
+  const stopUsage = reportUsage({ codex: "codex", file: USAGE_FILE });
   // Never throws: a failing agent.open.before hook stops the agent opening, so
   // the worst case here is a session without the extra context, and the log
   // says why.
-  return server.addHook("agent.open.before", async ({ request }) => {
+  const removeHook = server.addHook("agent.open.before", async ({ request }) => {
     if (request.purpose !== "interactive" || !request.capabilities?.appendSystemPrompt) return request;
     const added: string[] = [];
     const sections: string[] = [];
@@ -137,4 +144,8 @@ export default function contribute(server: PluginServerContext) {
     }
     return request;
   });
+  return () => {
+    stopUsage();
+    removeHook();
+  };
 }

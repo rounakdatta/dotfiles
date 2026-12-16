@@ -393,26 +393,10 @@ in
           "then carry on to the end."
         ];
 
-        # Codex reads instructions and skills from its project root down to
-        # the session's directory. The root is the nearest directory holding
-        # .agents-root, which configs/agents puts in ~/personal and ~/work, so
-        # a session in a repository below them still gets their AGENTS.md and
-        # skills, as Claude Code does; a repository's own CLAUDE.md is read
-        # where it has no AGENTS.md.
-        #
-        # Effort max for every model that offers it, as Claude runs Opus at
-        # max; the model stays Codex's own default for the account (its newest),
-        # so a new release needs no change here. Paseo reads both from Codex's
-        # config, so the apps preselect them too.
-        agents.providers.codex.command = [
-          "codex"
-          "-c"
-          ''project_root_markers=[".agents-root"]''
-          "-c"
-          ''project_doc_fallback_filenames=["CLAUDE.md"]''
-          "-c"
-          ''model_reasoning_effort="max"''
-        ];
+        # Codex itself, with no flags: its settings are in its own config file
+        # (configs/agents, codexSettings). Declared all the same, so that the
+        # flags an earlier generation put here go.
+        agents.providers.codex.command = [ "codex" ];
       };
 
       # The sidebar, in place of Codeman's cases. byoc is deliberately not a

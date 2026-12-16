@@ -18,6 +18,7 @@
 #                 Claude Code also loads a subdirectory's the moment it works
 #                 there. A Codex hook does the same (agentContextHook below).
 #   memory        Claude Code's own, for Codex: the agent-context Paseo plugin.
+#   settings      Codex's, merged into its own config.toml (codexSettings below).
 #
 # A bearer token never lands in any of these files: whatever needs one runs
 # the same pass-backed helper Claude Code does, when the server starts.
@@ -62,6 +63,27 @@ let
       }];
     }];
   };
+
+  # Codex's settings, in its config file rather than as `-c` flags on the
+  # command Paseo runs: Paseo takes a launch with -c for a separate profile and
+  # leaves its account out of the usage panel. A codex started in a terminal
+  # gets them too.
+  codexSettings = pkgs.writeText "codex-settings.json" (builtins.toJSON {
+    # Instructions and skills are read from the project root down to the
+    # session's directory. The root is the nearest directory holding
+    # .agents-root (below: ~/personal, ~/work), so a session in a repository
+    # under them still gets their AGENTS.md and skills, as Claude Code does; a
+    # repository's own CLAUDE.md is read where it has no AGENTS.md.
+    project_root_markers = [ ".agents-root" ];
+    project_doc_fallback_filenames = [ "CLAUDE.md" ];
+    # As Claude runs Opus at max. The model stays Codex's own default for the
+    # account, its newest, so a release needs no change here. Paseo reads both
+    # from here, and the apps preselect them.
+    model_reasoning_effort = "max";
+  });
+  codexConfigMerge = pkgs.writers.writePython3 "codex-config-merge"
+    { libraries = [ pkgs.python3Packages.tomlkit ]; flakeIgnore = [ "E501" ]; }
+    (builtins.readFile ./codex-config-merge.py);
 in
 {
   options.programs.agentToolchain.enable = lib.mkEnableOption
@@ -119,10 +141,10 @@ in
           # Codex looks for instructions and skills from a project's root down
           # to the session's directory, the root being the nearest directory
           # with a marker, and never above it. Marking the top declared
-          # directories (~/personal, ~/work), and starting Codex with
-          # project_root_markers = [".agents-root"] (hosts/festie), lets a
-          # session in a repository below ~/work still read ~/work's AGENTS.md
-          # and skills, as Claude Code does.
+          # directories (~/personal, ~/work; project_root_markers in
+          # codexSettings names the marker) lets a session in a repository
+          # below ~/work still read ~/work's AGENTS.md and skills, as Claude
+          # Code does.
           while IFS= read -r root; do
             touch "$root/.agents-root"
           done < <("$JQ" -r '
@@ -131,6 +153,10 @@ in
             | select(any($all[]; . as $q | $p != $q and ($p | startswith($q + "/"))) | not)
             | $p' "$INVENTORY")
         fi
+
+        # Codex's settings. A config.toml it could not read is left as it is.
+        ${codexConfigMerge} "$HOME/.codex/config.toml" ${codexSettings} \
+          || echo "agent toolchain: could not set Codex's settings in ~/.codex/config.toml" >&2
 
         # Skills. OpenCode reads every .claude/skills from a session's directory
         # up to /, so it needs nothing. Codex and Antigravity read neither
