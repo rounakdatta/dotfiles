@@ -375,7 +375,10 @@ in
       settings = {
         # By absolute path, so that a copy agy's self-updater drops somewhere
         # on PATH can never replace the pinned one.
-        agents.providers.antigravity.command = [ "${antigravity-cli}/bin/agy" ];
+        # `acp` is part of it: since 0.17 Paseo speaks ACP to agy, and an
+        # override replaces its whole default command, ["agy" "acp"]. Plain agy
+        # never answers, and the provider shows as an error.
+        agents.providers.antigravity.command = [ "${antigravity-cli}/bin/agy" "acp" ];
 
         # A chat cut off mid-turn by a restart, a crash or a reboot carries on
         # by itself: Paseo's own restart recovery sends it this prompt once the
