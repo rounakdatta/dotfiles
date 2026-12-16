@@ -87,8 +87,9 @@ async function trustHooks(): Promise<void> {
     return;
   }
   try {
-    const { trusted, alreadyTrusted } = await trustOwnHooks({ codex: "codex", cwd: HOME });
-    console.log(`[agent-context] Codex hooks: ${trusted.length ? `trusted ${trusted.join(", ")}` : "nothing new to trust"} (${alreadyTrusted} already trusted)`);
+    const { trusted, alreadyTrusted, refused } = await trustOwnHooks({ codex: "codex", codexHome: CODEX_HOME, cwd: HOME });
+    if (refused) console.error(`[agent-context] Codex hooks left for review: ${refused}`);
+    else console.log(`[agent-context] Codex hooks: ${trusted.length ? `trusted ${trusted.join(", ")}` : "nothing new to trust"} (${alreadyTrusted} already trusted)`);
   } catch (error) {
     console.error(`[agent-context] could not trust the Codex hooks: ${String(error)}`);
   }

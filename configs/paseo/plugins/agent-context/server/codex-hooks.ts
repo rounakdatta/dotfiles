@@ -2,13 +2,21 @@
 // Codex records a hash of the hook's definition in config.toml
 // (hooks.state.<key>.trusted_hash), and its TUI asks on first sight. Paseo has
 // no such prompt, so a declared hook would never run there. This trusts our
-// own hooks, and only those (they carry OUR_STATUS in their statusMessage),
-// through Codex's own app-server API: hooks/list reports each hook's key and
-// current hash, and config/batchWrite records the trust, exactly as the TUI
-// does when a person approves a hook. Codex computes every hash itself.
+// own hook, and nothing else, through Codex's own app-server API: hooks/list
+// reports each hook's key and current hash, and config/batchWrite records the
+// trust, exactly as the TUI does when a person approves a hook. Codex
+// computes every hash itself.
+//
+// "Ours" is narrow: a user-level PostToolUse hook from ~/.codex/hooks.json
+// (the file configs/agents declares) with our exact status message, and only
+// while that file declares nothing but our command. A changed file, or a hook
+// anywhere else, is left for a person to review.
 import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 
-export const OUR_STATUS = "agent-context";
+export const OUR_STATUS = "agent-context: project instructions";
+export const OUR_COMMAND_SUFFIX = "/bin/agent-context-hook";
 
 interface HookMetadata {
   key: string;
@@ -16,6 +24,34 @@ interface HookMetadata {
   trustStatus: "managed" | "untrusted" | "trusted" | "modified";
   statusMessage?: string | null;
   eventName?: string;
+  source?: string;
+  sourcePath?: string;
+}
+
+// The declared file must hold only our handler: one command ending in our
+// helper's name, absolute, with our status message.
+export async function declaresOnlyOurHook(hooksFile: string): Promise<boolean> {
+  let declared: { hooks?: Record<string, { matcher?: string; hooks?: { type?: string; command?: string; statusMessage?: string }[] }[]> };
+  try {
+    declared = JSON.parse(await readFile(hooksFile, "utf8"));
+  } catch {
+    return false;
+  }
+  const handlers = Object.entries(declared.hooks ?? {}).flatMap(([event, groups]) =>
+    (Array.isArray(groups) ? groups : []).flatMap((group) => (group.hooks ?? []).map((handler) => ({ event, handler }))),
+  );
+  return (
+    handlers.length > 0 &&
+    handlers.every(
+      ({ event, handler }) =>
+        event === "PostToolUse" &&
+        handler.type === "command" &&
+        typeof handler.command === "string" &&
+        path.isAbsolute(handler.command) &&
+        handler.command.endsWith(OUR_COMMAND_SUFFIX) &&
+        handler.statusMessage === OUR_STATUS,
+    )
+  );
 }
 
 // One request/response exchange with `codex app-server` over stdio (JSON lines).
@@ -26,6 +62,10 @@ async function withAppServer<T>(
   work: (request: (method: string, params: unknown) => Promise<unknown>) => Promise<T>,
 ): Promise<T> {
   const child = spawn(codex, ["app-server"], { env, stdio: ["pipe", "pipe", "ignore"] });
+  // A child that exits early turns the next write into EPIPE: an unhandled
+  // 'error' there would take the whole plugin down with it.
+  child.stdin.on("error", () => {});
+  child.stdout.on("error", () => {});
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   let buffer = "";
   let nextId = 1;
@@ -53,6 +93,7 @@ async function withAppServer<T>(
     child.on("error", reject);
     child.on("exit", (code) => reject(new Error(`codex app-server exited (${code})`)));
   });
+  exited.catch(() => {});
   const request = (method: string, params: unknown) =>
     new Promise<unknown>((resolve, reject) => {
       const id = nextId++;
@@ -79,19 +120,30 @@ async function withAppServer<T>(
   }
 }
 
-// Trusts every hook of ours that Codex reports as untrusted or modified (a
-// changed definition), for sessions in cwd. Returns what it did, for the log.
+// Trusts our hook if Codex reports it untrusted or modified. Returns what it
+// did, for the log.
 export async function trustOwnHooks(options: {
   codex: string;
+  codexHome: string;
   cwd: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
-}): Promise<{ trusted: string[]; alreadyTrusted: number }> {
+}): Promise<{ trusted: string[]; alreadyTrusted: number; refused?: string }> {
+  const hooksFile = path.join(options.codexHome, "hooks.json");
+  if (!(await declaresOnlyOurHook(hooksFile))) {
+    return { trusted: [], alreadyTrusted: 0, refused: `${hooksFile} declares more than our hook` };
+  }
   return withAppServer(options.codex, options.env ?? process.env, options.timeoutMs ?? 20_000, async (request) => {
     const listed = (await request("hooks/list", { cwds: [options.cwd] })) as { data?: { hooks?: HookMetadata[] }[] };
     const ours = (listed.data ?? [])
       .flatMap((entry) => entry.hooks ?? [])
-      .filter((hook) => (hook.statusMessage ?? "").startsWith(OUR_STATUS));
+      .filter(
+        (hook) =>
+          hook.source === "user" &&
+          hook.sourcePath === hooksFile &&
+          hook.eventName === "postToolUse" &&
+          hook.statusMessage === OUR_STATUS,
+      );
     const toTrust = ours.filter((hook) => hook.trustStatus === "untrusted" || hook.trustStatus === "modified");
     if (toTrust.length > 0) {
       await request("config/batchWrite", {
@@ -105,9 +157,6 @@ export async function trustOwnHooks(options: {
         reloadUserConfig: true,
       });
     }
-    return {
-      trusted: toTrust.map((hook) => `${hook.eventName ?? "?"} ${hook.key}`),
-      alreadyTrusted: ours.length - toTrust.length,
-    };
+    return { trusted: toTrust.map((hook) => hook.key), alreadyTrusted: ours.length - toTrust.length };
   });
 }

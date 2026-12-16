@@ -2,18 +2,20 @@
 // a hook event as JSON on stdin. Prints the instructions of the directories a
 // tool call reached, each file once per session, or nothing. Never fails a
 // turn: any error ends it quietly (and Codex's onFailure default continues).
-import { mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+//
+// Per session, a directory holds the session's starting directory ("root")
+// and one empty file per instruction file handed over, named by a hash of its
+// path and created exclusively: tool calls run in parallel, and exactly one of
+// them gets to hand a file over. A file is claimed only once it has been read.
+import { createHash } from "node:crypto";
+import { mkdir, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { instructionFilesFor, instructionsText, pathsIn } from "./instructions.ts";
+import { formatInstruction, instructionFilesFor, pathsIn, readInstruction } from "./instructions.ts";
 
 const STATE_DIR = path.join(process.env.XDG_CACHE_HOME || path.join(homedir(), ".cache"), "agent-context", "codex-sessions");
 const STATE_TTL_MS = 14 * 24 * 3600_000;
-
-interface State {
-  root: string;
-  loaded: string[];
-}
+const WHY = "loaded because you are now working there; they apply to work in that directory";
 
 async function stdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -44,10 +46,27 @@ async function sessionRoot(event: Record<string, unknown>): Promise<string> {
   throw new Error("no session directory");
 }
 
+// The session's root, recorded by whichever call got there first.
+async function rootFor(sessionDir: string, event: Record<string, unknown>): Promise<string> {
+  const file = path.join(sessionDir, "root");
+  try {
+    const recorded = (await readFile(file, "utf8")).trim();
+    if (path.isAbsolute(recorded)) return recorded;
+  } catch {}
+  const root = await sessionRoot(event);
+  try {
+    await writeFile(file, root, { flag: "wx" });
+    return root;
+  } catch {
+    const recorded = (await readFile(file, "utf8")).trim();
+    return path.isAbsolute(recorded) ? recorded : root;
+  }
+}
+
 async function sweep(): Promise<void> {
   for (const name of await readdir(STATE_DIR)) {
-    const file = path.join(STATE_DIR, name);
-    if (Date.now() - (await stat(file)).mtimeMs > STATE_TTL_MS) await unlink(file).catch(() => {});
+    const dir = path.join(STATE_DIR, name);
+    if (Date.now() - (await stat(dir)).mtimeMs > STATE_TTL_MS) await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -55,27 +74,36 @@ export async function handle(event: Record<string, unknown>): Promise<string | n
   if (event.hook_event_name !== "PostToolUse" || event.tool_target_is_remote === true) return null;
   const sessionId = String(event.session_id ?? "");
   if (!/^[\w-]+$/.test(sessionId)) return null;
-  const stateFile = path.join(STATE_DIR, `${sessionId}.json`);
-  let state: State | null = null;
-  try {
-    state = JSON.parse(await readFile(stateFile, "utf8"));
-  } catch {}
-  if (!state || typeof state.root !== "string" || !Array.isArray(state.loaded)) state = { root: await sessionRoot(event), loaded: [] };
+  const sessionDir = path.join(STATE_DIR, sessionId);
+  await mkdir(sessionDir, { recursive: true });
+  const root = await rootFor(sessionDir, event);
 
   const input = event.tool_input as Record<string, unknown> | undefined;
-  const base = typeof event.cwd === "string" ? event.cwd : state.root;
+  const base = typeof event.cwd === "string" && path.isAbsolute(event.cwd) ? event.cwd : root;
   const workdir = typeof input?.workdir === "string" ? path.resolve(base, input.workdir) : base;
-  const files = (await instructionFilesFor(state.root, [...pathsIn(input, workdir), workdir])).filter((f) => !state!.loaded.includes(f));
-  if (files.length === 0) return null;
-
-  state.loaded.push(...files);
-  await mkdir(STATE_DIR, { recursive: true });
-  const temp = `${stateFile}.${process.pid}.tmp`;
-  await writeFile(temp, JSON.stringify(state));
-  await rename(temp, stateFile);
+  const blocks: string[] = [];
+  for (const file of await instructionFilesFor(root, [...pathsIn(input, workdir), workdir])) {
+    const claim = path.join(sessionDir, createHash("sha1").update(file).digest("hex"));
+    try {
+      await stat(claim);
+      continue; // handed over already
+    } catch {}
+    let text: string;
+    try {
+      text = await readInstruction(file);
+    } catch {
+      continue; // unreadable now: left unclaimed, for a later call
+    }
+    try {
+      await writeFile(claim, "", { flag: "wx" });
+    } catch {
+      continue; // a parallel call claimed it first
+    }
+    blocks.push(formatInstruction(file, text, WHY));
+  }
   if (Math.random() < 0.02) await sweep().catch(() => {});
-  const text = await instructionsText(files, "loaded because you are now working there; they apply to work in that directory");
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } });
+  if (blocks.length === 0) return null;
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: blocks.join("\n\n") } });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {

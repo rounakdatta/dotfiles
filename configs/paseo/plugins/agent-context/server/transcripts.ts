@@ -373,6 +373,7 @@ export function view(entries: Entry[], options: View): string {
     matches = hits.length;
     if (hits.length === 0) return `(no entry mentions "${options.query}")`;
     const chosen = options.from !== undefined ? hits.filter((e) => e.n >= options.from!).slice(0, limit) : hits.slice(-limit);
+    if (chosen.length === 0) return `(no entry mentions "${options.query}" from #${options.from}; the last one is #${hits[hits.length - 1].n})`;
     // A tool call and its output belong together: a hit on either shows both,
     // matched by call id, so parallel calls never borrow each other's output.
     const calls = new Set(chosen.map((e) => e.call).filter((c): c is string => Boolean(c)));

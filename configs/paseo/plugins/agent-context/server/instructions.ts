@@ -9,34 +9,48 @@
 // (codex-hook.ts) closes that: after each tool call it finds the instruction
 // files on the way from the session's directory to whatever the call touched,
 // and hands the new ones to the model, once per session.
-import { readFile, realpath, stat } from "node:fs/promises";
+import { open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 // Per directory, in the order Claude Code reads them; AGENTS.md is Codex's own
 // name for the same file (here usually a link to CLAUDE.md, read once).
 const NAMES = ["CLAUDE.md", path.join(".claude", "CLAUDE.md"), "AGENTS.md"];
 const FILE_CAP_CHARS = 40_000;
+const READ_CAP_BYTES = 160 * 1024;
+// How much of one tool call is searched for paths, and how many are checked.
+const SCAN_CAP_CHARS = 64 * 1024;
+const WORD_CAP = 300;
 
 function inside(child: string, parent: string): boolean {
   const relative = path.relative(parent, child);
   return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
-// Every path-looking word in a tool call's input: apply_patch headers, and
-// tokens with a slash in commands and arguments, resolved against the
-// directory the call ran in. A word that names nothing on disk costs a stat.
+// Every path-looking word in a tool call's input: apply_patch headers (never
+// a patch's body: its lines are file content), and tokens with a slash in
+// commands and arguments, resolved against the directory the call ran in, or
+// a directory it changed into. A word that names nothing on disk costs a stat.
 export function pathsIn(input: unknown, workdir: string): string[] {
   const words = new Set<string>();
   const cds = new Set<string>();
+  const full = () => words.size + cds.size >= WORD_CAP;
   const visit = (value: unknown) => {
+    if (full()) return;
     if (typeof value === "string") {
-      for (const m of value.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm)) words.add((m[1] ?? m[2]).trim());
-      // a/b, ./a, /a/b, ~/a, and a directory named with a trailing slash (a/)
-      for (const m of value.matchAll(/(?:^|[\s'"`=:(,;|&<>])((?:~\/|\.{1,2}\/|\/)?[\w.@%+~-]+(?:\/[\w.@%+~-]+)*\/?)(?=$|[\s'"`;|&)<>,:])/g)) {
+      const text = value.length > SCAN_CAP_CHARS ? value.slice(0, SCAN_CAP_CHARS) : value;
+      for (const m of text.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm)) words.add((m[1] ?? m[2]).trim());
+      if (text.includes("*** Begin Patch")) return;
+      // a/b, ./a, /a/b, ~/a, and a directory named with a trailing slash (a/),
+      // also when a glob, a brace list or an anchor follows (a/*.md, a/{x,y}, a/b.md#L3)
+      for (const m of text.matchAll(/(?:^|[\s'"`=:(,;|&<>])((?:~\/|\.{1,2}\/|\/)?[\w.@%+~-]+(?:\/[\w.@%+~-]+)*\/?)(?=$|[\s'"`;|&)<>,:*?{}[\]#])/g)) {
+        if (full()) break;
         if (m[1].includes("/")) words.add(m[1]);
       }
       // `cd dir`: the directory itself, and what follows is relative to it.
-      for (const m of value.matchAll(/(?:^|[\s;&|(])cd\s+(?:--\s+)?([^\s;&|)'"`<>]+)/g)) cds.add(m[1]);
+      for (const m of text.matchAll(/(?:^|[\s;&|(])cd\s+(?:--\s+)?([^\s;&|)'"`<>]+)/g)) {
+        if (full()) break;
+        cds.add(m[1]);
+      }
     } else if (Array.isArray(value)) value.forEach(visit);
     else if (value && typeof value === "object") Object.values(value).forEach(visit);
   };
@@ -63,6 +77,7 @@ async function kind(p: string): Promise<"file" | "dir" | null> {
 export async function instructionFilesFor(root: string, targets: string[]): Promise<string[]> {
   const dirs = new Set<string>();
   for (const target of targets) {
+    if (!inside(target, root) && target !== root) continue;
     const k = await kind(target);
     if (!k) continue;
     let dir = k === "dir" ? target : path.dirname(target);
@@ -86,12 +101,33 @@ export async function instructionFilesFor(root: string, targets: string[]): Prom
   return files;
 }
 
+// The start of an instruction file, never more than READ_CAP_BYTES of it.
+export async function readInstruction(file: string): Promise<string> {
+  const handle = await open(file, "r");
+  try {
+    const { size } = await handle.stat();
+    const buffer = Buffer.alloc(Math.min(size, READ_CAP_BYTES));
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    let text = buffer.subarray(0, bytesRead).toString("utf8");
+    if (text.length > FILE_CAP_CHARS || size > bytesRead) text = `${text.slice(0, FILE_CAP_CHARS)}\n[… truncated; read ${file} for the rest]`;
+    return text;
+  } finally {
+    await handle.close();
+  }
+}
+
+export function formatInstruction(file: string, text: string, why: string): string {
+  const dir = file.endsWith(path.join(".claude", "CLAUDE.md")) ? path.dirname(path.dirname(file)) : path.dirname(file);
+  return `Contents of ${file} (project instructions for ${dir}, ${why}):\n\n${text.trimEnd()}`;
+}
+
+// The files' contents, each in its own block; one that cannot be read is left out.
 export async function instructionsText(files: string[], why: string): Promise<string> {
   const parts: string[] = [];
   for (const file of files) {
-    let text = await readFile(file, "utf8");
-    if (text.length > FILE_CAP_CHARS) text = `${text.slice(0, FILE_CAP_CHARS)}\n[… truncated; read ${file} for the rest]`;
-    parts.push(`Contents of ${file} (project instructions for ${path.dirname(file.endsWith(path.join(".claude", "CLAUDE.md")) ? path.dirname(file) : file)}, ${why}):\n\n${text.trimEnd()}`);
+    try {
+      parts.push(formatInstruction(file, await readInstruction(file), why));
+    } catch {}
   }
   return parts.join("\n\n");
 }
@@ -118,7 +154,9 @@ export async function startupFiles(cwd: string, marker = ".agents-root"): Promis
   for (const dir of dirs) {
     const claude = path.join(dir, "CLAUDE.md");
     const agents = path.join(dir, "AGENTS.md");
-    if ((await kind(claude)) === "file" && (await kind(agents)) === "file" && (await realpath(claude)) !== (await realpath(agents))) files.push(claude);
+    try {
+      if ((await kind(claude)) === "file" && (await kind(agents)) === "file" && (await realpath(claude)) !== (await realpath(agents))) files.push(claude);
+    } catch {}
     const nested = path.join(dir, ".claude", "CLAUDE.md");
     if ((await kind(nested)) === "file") files.push(nested);
   }
