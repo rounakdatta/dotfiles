@@ -52,7 +52,7 @@ lib.mkIf config.programs.paseo.enable {
         name = "Codex · Full Access";
         provider = "codex";
         modeId = "full-access";
-        notes = "Codex with no approval prompts and no sandbox, for work that should run to completion unattended. Model and effort are Codex's defaults for the signed-in account.";
+        notes = "Codex with no approval prompts and no sandbox, for work that should run to completion unattended. The model is the newest Codex offers the signed-in account, at max effort, as Claude runs Opus at max.";
       }
       {
         id = "opencode-build-auto";

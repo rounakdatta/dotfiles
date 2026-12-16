@@ -383,12 +383,19 @@ in
         # a session in a repository below them still gets their AGENTS.md and
         # skills, as Claude Code does; a repository's own CLAUDE.md is read
         # where it has no AGENTS.md.
+        #
+        # Effort max for every model that offers it, as Claude runs Opus at
+        # max; the model stays Codex's own default for the account (its newest),
+        # so a new release needs no change here. Paseo reads both from Codex's
+        # config, so the apps preselect them too.
         agents.providers.codex.command = [
           "codex"
           "-c"
           ''project_root_markers=[".agents-root"]''
           "-c"
           ''project_doc_fallback_filenames=["CLAUDE.md"]''
+          "-c"
+          ''model_reasoning_effort="max"''
         ];
       };
 
