@@ -90,10 +90,19 @@ in
     })
     menuBarApps);
 
-  # After Homebrew, which runs earlier in activation, has removed any apps.
-  # The first run asks once whether the terminal may control System Events.
-  # Until that is allowed, or if it times out, this step does nothing.
+  # After Homebrew, which runs earlier in activation. It quits an app to
+  # upgrade it, and the agents above only open apps at login, so open any that
+  # are closed. Otherwise a switch that upgrades Nextcloud would leave nothing
+  # syncing until the next login.
+  #
+  # Homebrew may also have removed apps, so prune their login items. The first
+  # run asks once whether the terminal may control System Events. Until that is
+  # allowed, or if it times out, that step does nothing.
   system.activationScripts.postActivation.text = lib.mkAfter ''
+    ${lib.concatMapStrings (app: ''
+      /usr/bin/pgrep -qif "^/Applications/${app}.app/Contents/MacOS/" ||
+        launchctl kickstart "gui/$(id -u ${user})/org.nixos.${lib.toLower app}" || true
+    '') menuBarApps}
     launchctl asuser "$(id -u ${user})" sudo -u ${user} /usr/bin/osascript ${pruneLoginItems} >/dev/null 2>&1 || true
   '';
 }
