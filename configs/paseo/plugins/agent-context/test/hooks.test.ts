@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { OUR_STATUS, trustOwnHooks } from "../server/codex-hooks.ts";
 import { instructionsText, pathsIn, readInstruction, startupFiles } from "../server/instructions.ts";
+import { fakeCodex } from "./fake-codex.ts";
 
 const scratch = () => realpathSync(mkdtempSync(path.join(tmpdir(), "agent-context-hooks-")));
 const put = (file: string, text: string) => {
@@ -84,36 +85,6 @@ test("the hook hands each file over once, also when tool calls run in parallel, 
   assert.ok(later?.includes("OTHER-RULES") && !later.includes("BYOC-RULES"), "a file that was unreadable is handed over once it can be read");
 });
 
-// A stand-in for `codex app-server`: answers initialize and hooks/list from a
-// fixture, records config/batchWrite calls.
-function fakeCodex(dir: string, hooks: unknown[], mode: "ok" | "exit" = "ok"): { bin: string; writes: string } {
-  const writes = path.join(dir, "writes.jsonl");
-  const bin = path.join(dir, "codex");
-  writeFileSync(
-    bin,
-    mode === "exit"
-      ? "#!/bin/sh\nexit 3\n"
-      : `#!${process.execPath}
-const fs = require("fs");
-let buf = "";
-process.stdin.on("data", (d) => {
-  buf += d;
-  let i;
-  while ((i = buf.indexOf("\\n")) >= 0) {
-    const msg = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
-    if (msg.id === undefined) continue;
-    let result = {};
-    if (msg.method === "hooks/list") result = { data: [{ cwd: msg.params.cwds[0], errors: [], warnings: [], hooks: ${JSON.stringify(hooks)} }] };
-    if (msg.method === "config/batchWrite") fs.appendFileSync(${JSON.stringify(writes)}, JSON.stringify(msg.params) + "\\n");
-    process.stdout.write(JSON.stringify({ id: msg.id, result }) + "\\n");
-  }
-});
-`,
-  );
-  chmodSync(bin, 0o755);
-  return { bin, writes };
-}
-
 test("trustOwnHooks trusts our exact hook and nothing else", async () => {
   const dir = scratch();
   const codexHome = path.join(dir, ".codex");
@@ -121,25 +92,26 @@ test("trustOwnHooks trusts our exact hook and nothing else", async () => {
   put(hooksFile, JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command: "/home/x/.nix-profile/bin/agent-context-hook", statusMessage: OUR_STATUS }] }] } }));
   const command = "/home/x/.nix-profile/bin/agent-context-hook";
   const hook = (key: string, extra: Record<string, unknown>) => ({ key, currentHash: `sha256:${key}`, trustStatus: "untrusted", source: "user", sourcePath: hooksFile, eventName: "postToolUse", statusMessage: OUR_STATUS, ...extra });
-  const { bin, writes } = fakeCodex(dir, [
+  const listed = [
     hook("ours", {}),
     hook("prefix-lookalike", { statusMessage: "agent-contextual: x" }),
     hook("elsewhere", { sourcePath: path.join(dir, "config.toml") }),
     hook("project", { source: "project" }),
     hook("other-event", { eventName: "preToolUse" }),
     hook("trusted-already", { trustStatus: "trusted" }),
-  ]);
+  ];
+  const { bin, asked } = fakeCodex(dir, { "hooks/list": { data: [{ cwd: dir, errors: [], warnings: [], hooks: listed }] } });
   const result = await trustOwnHooks({ codex: bin, codexHome, cwd: dir, command });
   assert.deepEqual(result, { trusted: ["ours"], alreadyTrusted: 1 });
-  const written = readFileSync(writes, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(written, [{ edits: [{ keyPath: "hooks.state", mergeStrategy: "upsert", value: { ours: { trusted_hash: "sha256:ours" } } }], reloadUserConfig: true }]);
+  const written = readFileSync(asked, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((m) => m.method === "config/batchWrite");
+  assert.deepEqual(written.map((m) => m.params), [{ edits: [{ keyPath: "hooks.state", mergeStrategy: "upsert", value: { ours: { trusted_hash: "sha256:ours" } } }], reloadUserConfig: true }]);
 });
 
 test("trustOwnHooks refuses a hooks.json that declares anything else, and survives a Codex that dies", async () => {
   const dir = scratch();
   const codexHome = path.join(dir, ".codex");
   put(path.join(codexHome, "hooks.json"), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command: "/tmp/decoy.sh", statusMessage: OUR_STATUS }] }] } }));
-  const { bin } = fakeCodex(dir, []);
+  const { bin } = fakeCodex(dir, {});
   const command = "/x/.nix-profile/bin/agent-context-hook";
   const refused = await trustOwnHooks({ codex: bin, codexHome, cwd: dir, command });
   assert.equal(refused.trusted.length, 0);
@@ -148,7 +120,8 @@ test("trustOwnHooks refuses a hooks.json that declares anything else, and surviv
   put(path.join(codexHome, "hooks.json"), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command: "/tmp/evil/bin/agent-context-hook", statusMessage: OUR_STATUS }] }] } }));
   assert.match((await trustOwnHooks({ codex: bin, codexHome, cwd: dir, command })).refused ?? "", /declares more than our hook/);
   put(path.join(codexHome, "hooks.json"), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command, statusMessage: OUR_STATUS }] }] } }));
-  const dead = fakeCodex(path.join(dir, "dead") + (mkdirSync(path.join(dir, "dead"), { recursive: true }) ? "" : ""), [], "exit");
+  mkdirSync(path.join(dir, "dead"));
+  const dead = fakeCodex(path.join(dir, "dead"), {}, "exit");
   await assert.rejects(trustOwnHooks({ codex: dead.bin, codexHome, cwd: dir, command, timeoutMs: 5_000 }), /exited|EPIPE|answer/);
 });
 
