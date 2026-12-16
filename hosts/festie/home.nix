@@ -377,18 +377,38 @@ in
         # on PATH can never replace the pinned one.
         agents.providers.antigravity.command = [ "${antigravity-cli}/bin/agy" ];
 
+        # A chat cut off mid-turn by a restart, a crash or a reboot carries on
+        # by itself: Paseo's own restart recovery sends it this prompt once the
+        # daemon (and its plugins) are back. It takes only chats that were
+        # running, never one waiting on you, nor Paseo Hub's daemon-run agents.
+        # hopkins' task runs take it as the run working again.
+        agents.resumeOnStartup = true;
+        agents.resumePrompt = builtins.concatStringsSep " " [
+          "Paseo restarted and cut your last turn off. Pick the work up where it stopped:"
+          "first check what had already happened (files, commits, running jobs, messages sent,"
+          "anything irreversible such as a payment or a deploy), so nothing is done twice;"
+          "then carry on to the end."
+        ];
+
         # Codex reads instructions and skills from its project root down to
         # the session's directory. The root is the nearest directory holding
         # .agents-root, which configs/agents puts in ~/personal and ~/work, so
         # a session in a repository below them still gets their AGENTS.md and
         # skills, as Claude Code does; a repository's own CLAUDE.md is read
         # where it has no AGENTS.md.
+        #
+        # Effort max for every model that offers it, as Claude runs Opus at
+        # max; the model stays Codex's own default for the account (its newest),
+        # so a new release needs no change here. Paseo reads both from Codex's
+        # config, so the apps preselect them too.
         agents.providers.codex.command = [
           "codex"
           "-c"
           ''project_root_markers=[".agents-root"]''
           "-c"
           ''project_doc_fallback_filenames=["CLAUDE.md"]''
+          "-c"
+          ''model_reasoning_effort="max"''
         ];
       };
 
@@ -442,23 +462,31 @@ in
         # user` and one GraphQL query, with the gh login already on PATH.
         pr-radar = {
           npm = "@omercnet/paseo-pr-radar";
-          # 3.3.0, the first to accept Paseo 0.17. New since 3.2.3, and only on
-          # a click in its Start-agent dialog: git clone, fetch and worktree
-          # under its source folder (~/src unless set), and a routing script
-          # if one is set (none is). Unprompted it only reads, from GitHub.
-          version = "3.3.0";
-          integrity = "sha512-KqRLr0+MtcQsXbNmkHIKPlhip5CaL6prvyRg+XRDl7CzskCaMRtYIjdjIUWtMuI8UyZlWjdn6ZKAd0hVgvamfQ==";
+          # 4.0.0, for Paseo 0.20.3+ (daemon and apps). Unprompted it only
+          # reads, from GitHub; only a click in its Start-agent dialog does git
+          # clone, fetch and worktree under its source folder (~/src unless
+          # set), and runs a routing script if one is set (none is). New in 4:
+          # opt-in "needs you" notifications that poll GitHub every 2 min (left
+          # off), and a githubHost setting (left empty).
+          version = "4.0.0";
+          integrity = "sha512-4t3r0iAJ1EM3KHIAQc95lKtloLRdOr8JvP8AAvqoyWDJ5+bw2JHakOlmv0phhldEgspZbtPEnyCGggNaw+8CdA==";
         };
         # Each workspace's Beads queue, through `bd --readonly`, from the
         # trackers declared in `beads` below.
         # Ours, in configs/paseo/plugins: Claude Code's MCP servers for Codex
         # agents, picked by their working directory (see configs/agents).
         agent-mcp.src = ../../configs/paseo/plugins/agent-mcp;
+        # Ours too: Claude Code's memory for Codex agents (the same folder,
+        # read and written the same way), and, after a chat moves between
+        # Claude Code and Codex, its earlier transcripts for whichever agent
+        # now has it. Needs Paseo 0.21, where a chat can switch provider.
+        agent-context.src = ../../configs/paseo/plugins/agent-context;
         paseo-beads = {
           npm = "@omercnet/paseo-beads";
-          # 3.1.3 only widens requirements.paseo to include 0.17; no code change from 3.1.2.
-          version = "3.1.3";
-          integrity = "sha512-E8ZBIyKvnAelVOWuJPBMH9wYI2nl7JOLU9nJ9I28acXsZN2GiKahxgfBhbR66Tu+A00WApCrL4PIFOvhiMgclQ==";
+          # 4.0.0, for Paseo 0.20+: its server half is byte-identical to 3.1.3's;
+          # the app half gains tabs, badges and a composer pill.
+          version = "4.0.0";
+          integrity = "sha512-RfFlK7FduDxr3NSpoa43+TLaFTGAXo0ESjisb10jnPtWzjJcoeXxqettt4WdoNrYMJcGP3GN92Z4+w180yN2Qw==";
         };
         # Both Claude orgs behind every chat (ChoqueCastroLD, MIT). A
         # workspace's chats run with CLAUDE_CONFIG_DIR set to a link the plugin
