@@ -115,26 +115,39 @@ in
         mkdir -p "$(dirname "$MANAGED")"
         : >"$MANAGED"
 
+        # link_skill <skill dir> <link>: a link at <link> to the directory
+        # holding the skill's real SKILL.md, unless something is there already:
+        # a real file or directory is not this one's to replace, and a link made
+        # earlier in this run is a skill that won the name.
+        link_skill() {
+          [ -e "$2" ] && return 0
+          ln -sfn "$(dirname "$(readlink -f "$1/SKILL.md")")" "$2"
+          echo "$2" >>"$MANAGED"
+        }
+
         # mirror_skills <from> <to>...
         mirror_skills() {
-          local from="$1" to skill target link
+          local from="$1" to skill bucket grouped
           shift
           [ -d "$from" ] || return 0
           for to in "$@"; do
             mkdir -p "$to"
             for skill in "$from"/*; do
-              [ -e "$skill" ] || continue
-              if [ -f "$skill/SKILL.md" ]; then
-                target="$(dirname "$(readlink -f "$skill/SKILL.md")")"
-              else
-                # A grouping directory, such as the claude.ai synced skills.
-                target="$(readlink -f "$skill")"
-              fi
-              link="$to/$(basename "$skill")"
-              # A real file or directory there is not this one's to replace.
-              if [ -e "$link" ] && [ ! -L "$link" ]; then continue; fi
-              ln -sfn "$target" "$link"
-              echo "$link" >>"$MANAGED"
+              if [ -f "$skill/SKILL.md" ]; then link_skill "$skill" "$to/$(basename "$skill")"; fi
+            done
+            # Then the grouping directories: the claude.ai synced skills keep a
+            # folder per account (synced/<account>/<skill>), and Claude Code
+            # reads only the signed-in account's. Linking the whole tree made
+            # Codex list every skill once per account, so each is linked once,
+            # from the most recently synced account that has it, and never in
+            # place of a skill above.
+            for skill in "$from"/*/; do
+              [ -f "$skill/SKILL.md" ] && continue
+              while IFS= read -r bucket; do
+                for grouped in "$bucket"*/; do
+                  if [ -f "$grouped/SKILL.md" ]; then link_skill "$grouped" "$to/$(basename "$grouped")"; fi
+                done
+              done < <(ls -dt -- "$skill"*/ 2>/dev/null)
             done
           done
         }
