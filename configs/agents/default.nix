@@ -14,6 +14,10 @@
 #   skills        OpenCode reads .claude/skills itself. Codex and Antigravity
 #                 get each skill linked where they look (below).
 #   instructions  AGENTS.md beside each CLAUDE.md (configs/claude-skills).
+#                 Codex reads them once, at start, from its project root down;
+#                 Claude Code also loads a subdirectory's the moment it works
+#                 there. A Codex hook does the same (agentContextHook below).
+#   memory        Claude Code's own, for Codex: the agent-context Paseo plugin.
 #
 # A bearer token never lands in any of these files: whatever needs one runs
 # the same pass-backed helper Claude Code does, when the server starts.
@@ -29,13 +33,43 @@ let
     text = builtins.readFile ./agent-mcp-run.sh;
   };
   launcherBin = "${launcher}/bin/agent-mcp-run";
+
+  # Codex's PostToolUse hook: after each tool call, the CLAUDE.md,
+  # .claude/CLAUDE.md or AGENTS.md of the directories it reached, each once per
+  # session, as Claude Code loads them. The code lives with the agent-context
+  # plugin, which also trusts the hook when Paseo starts: Codex runs a hook
+  # from the user's config only once trusted, and Paseo has no prompt for it.
+  # The command is the profile's link, not a store path, so the definition
+  # (and Codex's trust in it) stays the same from one generation to the next.
+  agentContextHook = pkgs.writeShellApplication {
+    name = "agent-context-hook";
+    text = ''
+      export NODE_COMPILE_CACHE="''${XDG_CACHE_HOME:-$HOME/.cache}/agent-context/node-compile-cache"
+      exec ${pkgs.nodejs}/bin/node --no-warnings ${../paseo/plugins/agent-context}/server/codex-hook.ts
+    '';
+  };
+  codexHooks = {
+    description = "dotfiles configs/agents: what Claude Code loads by itself, for Codex";
+    hooks.PostToolUse = [{
+      hooks = [{
+        type = "command";
+        command = "${config.home.profileDirectory}/bin/agent-context-hook";
+        timeout = 10;
+        # agent-context trusts the hooks whose status starts with its name.
+        statusMessage = "agent-context: project instructions";
+        # Whole CLAUDE.md files, not a preview spilled to disk.
+        additionalContextLimit = 20000;
+      }];
+    }];
+  };
 in
 {
   options.programs.agentToolchain.enable = lib.mkEnableOption
     "Claude Code's MCP servers, skills and instructions for Codex, OpenCode and Antigravity";
 
   config = lib.mkIf cfg.enable {
-    home.packages = [ launcher ];
+    home.packages = [ launcher agentContextHook ];
+    home.file.".codex/hooks.json".text = builtins.toJSON codexHooks;
 
     home.activation.agentToolchain = lib.hm.dag.entryAfter
       # linkGeneration explicitly: home-manager breaks ties by name, and
@@ -116,14 +150,28 @@ in
         : >"$MANAGED"
 
         # link_skill <skill dir> <link>: a link at <link> to the directory
-        # holding the skill's real SKILL.md, unless something is there already:
-        # a real file or directory is not this one's to replace, and a link made
-        # earlier in this run is a skill that won the name.
+        # holding the skill's real SKILL.md. A real file or directory there is
+        # not this one's to replace, and a link made earlier in this run is a
+        # skill that already won the name; any other link is replaced.
         link_skill() {
-          [ -e "$2" ] && return 0
+          if [ -L "$2" ]; then
+            if grep -qxF -- "$2" "$MANAGED"; then return 0; fi
+          elif [ -e "$2" ]; then
+            return 0
+          fi
           ln -sfn "$(dirname "$(readlink -f "$1/SKILL.md")")" "$2"
           echo "$2" >>"$MANAGED"
         }
+
+        # The claude.ai accounts signed in on this machine, as <org>_<account>:
+        # the names of their folders of synced skills. Claude Code reads only
+        # the signed-in account's folder; one of an account no longer signed in
+        # is left out. None known means every folder counts.
+        ACCOUNTS="$(for f in "$HOME/.claude.json" "$HOME"/.claude-*/.claude.json; do
+          if [ -f "$f" ]; then
+            "$JQ" -r '.oauthAccount // {} | select(.organizationUuid and .accountUuid) | "\(.organizationUuid)_\(.accountUuid)"' "$f" 2>/dev/null || true
+          fi
+        done | sort -u)"
 
         # mirror_skills <from> <to>...
         mirror_skills() {
@@ -144,6 +192,7 @@ in
             for skill in "$from"/*/; do
               [ -f "$skill/SKILL.md" ] && continue
               while IFS= read -r bucket; do
+                if [ -n "$ACCOUNTS" ] && ! grep -qxF -- "$(basename "$bucket")" <<<"$ACCOUNTS"; then continue; fi
                 for grouped in "$bucket"*/; do
                   if [ -f "$grouped/SKILL.md" ]; then link_skill "$grouped" "$to/$(basename "$grouped")"; fi
                 done

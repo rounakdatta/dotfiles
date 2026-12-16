@@ -3,31 +3,37 @@
 // nothing (configs/agents covers MCP servers, skills and instructions):
 //
 //   - Codex gets Claude Code's memory for its project: how to read and write
-//     it, and the MEMORY.md index Claude Code loads (memory.ts).
+//     it, and the MEMORY.md index Claude Code loads (server/memory.ts).
+//   - Codex gets the project instructions its own loader skips and Claude
+//     Code reads (.claude/CLAUDE.md), and a subdirectory's as soon as it
+//     works there: that is a Codex hook (server/codex-hook.ts, declared in
+//     configs/agents), which this plugin trusts at start (server/codex-hooks.ts).
 //   - Codex is told how the notes, skills and memories, written for Claude
 //     Code, name things in its terms.
 //   - After a provider switch, the agent now in the chat (either one) is told
 //     the chat ran elsewhere before, and gets a tool that reads those earlier
-//     transcripts in full (transcripts.ts). Paseo itself hands over only a
-//     condensed tail.
+//     transcripts in full (server/transcripts.ts). Paseo itself hands over
+//     only a condensed tail.
 //
-// All of it goes in as instructions appended for each session open; nothing is
-// written into Codex's or Claude Code's own configuration.
+// All of it goes in as instructions appended at each session open, plus that
+// one hook; nothing else is written into Codex's or Claude Code's config.
+import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
+import { trustOwnHooks } from "./server/codex-hooks.ts";
+import { instructionsText, startupFiles } from "./server/instructions.ts";
 import { memorySection } from "./server/memory.ts";
-import { earlierSessions, locate, parse, providerName, view, type Located } from "./server/transcripts.ts";
+import { earlierSessions, listSessions, locate, readEarlier, type Located } from "./server/transcripts.ts";
 
 const HOME = homedir();
 const CLAUDE_DIR = path.join(HOME, ".claude");
 const CODEX_HOME = process.env.CODEX_HOME || path.join(HOME, ".codex");
 const PASEO_HOME = process.env.PASEO_HOME || path.join(HOME, ".paseo");
 
-// Claude Code has its own memory; these get Claude Code's.
-const MEMORY_PROVIDERS = new Set(["codex"]);
+// Claude Code has its own memory and instructions; these get Claude Code's.
+const CODEX_LIKE = new Set(["codex"]);
 
 const CLAUDE_TERMS = `# Notes written for Claude Code
 
@@ -37,22 +43,17 @@ Your instructions, skills and memories were mostly written for Claude Code, whic
 - WebSearch, WebFetch: your web search tool, or curl.
 - Skill, "use the <name> skill": that skill's SKILL.md (they are in your skills list); open it and follow it.
 - mcp__<server>__<tool>: tool <tool> of MCP server <server>, in your tools.
-- CLAUDE.md: the same instructions you get as AGENTS.md. ~/.claude/projects/<slug>/memory: the shared memory described above.
+- CLAUDE.md: the same kind of instructions as AGENTS.md. A subdirectory's CLAUDE.md, .claude/CLAUDE.md or AGENTS.md is handed to you when your tool calls first reach into it; follow it for work there, and if one has not arrived, read it yourself before you change anything in that directory.
+- ~/.claude/projects/<slug>/memory: the shared memory described above.
 - ToolSearch, Monitor, ScheduleWakeup, TodoWrite, EnterWorktree: Claude Code mechanics with no counterpart needed; use your own tools for the same ends.`;
 
 function earlierSection(sessions: Located[]): string {
-  const list = sessions
-    .map((s, i) => {
-      const where = s.file ? `${s.file} (${(s.bytes / 1_048_576).toFixed(1)} MB)` : "transcript not found on this machine";
-      return `${i + 1}. ${providerName(s.provider)}, session ${s.sessionId}: ${where}`;
-    })
-    .join("\n");
   return `# Earlier in this chat
 
-This Paseo chat ran on another agent before you. Its earlier sessions, oldest first:
-${list}
+This Paseo chat ran on another agent before you. Its earlier sessions, most recent first:
+${listSessions(sessions)}
 
-With your first message Paseo gave you only a condensed tail of that history: the last 80 steps, tool calls as one-liners, no output. When you need more (what the user asked early on, a command's exact output, a file as it was then, why something was decided), read the transcript with the earlier_transcript tool rather than guessing or redoing the work: no arguments shows its latest part, \`query\` searches it, \`entry\` shows one entry in full, \`from\` pages through it.`;
+With your first message Paseo gave you only a condensed tail of that history: the last 80 steps, tool calls as one-liners, no output. When you need more (what the user asked early on, a command's exact output, a file as it was then, why something was decided), read the transcript with the earlier_transcript tool rather than guessing or redoing the work: no arguments shows the latest part of the most recent session, \`session\` picks another, \`query\` searches, \`entry\` shows one entry in full, \`from\` pages forward.`;
 }
 
 async function located(agentId: string, provider: string): Promise<Located[]> {
@@ -66,26 +67,35 @@ const earlierTranscript = defineAgentTool({
   description:
     "Reads the full transcript of this chat's earlier sessions, from before Paseo moved the chat to you from another agent (Claude Code or Codex): user messages, the agent's replies, tool calls and their output. With no arguments, the latest part of the most recent earlier session.",
   input: z.object({
-    session: z.number().int().min(1).optional().describe("Which earlier session: 1 is the most recent (the default), 2 the one before it."),
-    query: z.string().min(1).optional().describe("Show only entries containing this text (case-insensitive)."),
-    entry: z.number().int().min(1).optional().describe("Show this one entry (#n) in full, untruncated."),
+    session: z.number().int().min(1).optional().describe("Which earlier session: 1 is the most recent (the default), 2 the one before it, as listed in your instructions."),
+    query: z.string().min(1).optional().describe("Show only entries containing this text (case-insensitive), each tool call with its output."),
+    entry: z.number().int().min(1).optional().describe("Show this one entry (#n) in full."),
     from: z.number().int().min(1).optional().describe("Start at entry #n and read forward (with query: the first matches from #n)."),
     limit: z.number().int().min(1).max(200).optional().describe("How many entries to show (default 40)."),
   }),
   async execute(input, { agent }) {
-    const sessions = await located(agent.id, agent.provider);
-    if (sessions.length === 0) return { text: "This chat has no earlier session on another agent.", isError: true };
-    const index = (input.session ?? 1) - 1;
-    const session = sessions[sessions.length - 1 - index];
-    if (!session) return { text: `This chat has ${sessions.length} earlier session(s); ask for session 1 to ${sessions.length}.`, isError: true };
-    if (!session.file) return { text: `The ${providerName(session.provider)} transcript of session ${session.sessionId} is not on this machine.`, isError: true };
-    const entries = parse(session.provider, await readFile(session.file, "utf8"));
-    const header = `${providerName(session.provider)} session ${session.sessionId} (${session.file})`;
-    return { text: `${header}\n${view(entries, input)}` };
+    return readEarlier(await located(agent.id, agent.provider), input);
   },
 });
 
+// Codex runs our hook (configs/agents puts it in ~/.codex/hooks.json) only
+// once it is trusted; ask Codex to trust it, once per daemon start.
+async function trustHooks(): Promise<void> {
+  try {
+    await access(path.join(CODEX_HOME, "hooks.json"));
+  } catch {
+    return;
+  }
+  try {
+    const { trusted, alreadyTrusted } = await trustOwnHooks({ codex: "codex", cwd: HOME });
+    console.log(`[agent-context] Codex hooks: ${trusted.length ? `trusted ${trusted.join(", ")}` : "nothing new to trust"} (${alreadyTrusted} already trusted)`);
+  } catch (error) {
+    console.error(`[agent-context] could not trust the Codex hooks: ${String(error)}`);
+  }
+}
+
 export default function contribute(server: PluginServerContext) {
+  void trustHooks();
   // Never throws: a failing agent.open.before hook stops the agent opening, so
   // the worst case here is a session without the extra context, and the log
   // says why.
@@ -93,13 +103,22 @@ export default function contribute(server: PluginServerContext) {
     if (request.purpose !== "interactive" || !request.capabilities?.appendSystemPrompt) return request;
     const added: string[] = [];
     const sections: string[] = [];
-    try {
-      if (MEMORY_PROVIDERS.has(request.provider)) {
+    if (CODEX_LIKE.has(request.provider)) {
+      try {
         sections.push(await memorySection(request.cwd, CLAUDE_DIR), CLAUDE_TERMS);
         added.push("memory");
+      } catch (error) {
+        console.error(`[agent-context] no memory for ${request.agentId} in ${request.cwd}: ${String(error)}`);
       }
-    } catch (error) {
-      console.error(`[agent-context] no memory for ${request.agentId} in ${request.cwd}: ${String(error)}`);
+      try {
+        const files = await startupFiles(request.cwd);
+        if (files.length > 0) {
+          sections.push(`# Project instructions\n\n${await instructionsText(files, "read at session start, as Claude Code does")}`);
+          added.push(`${files.length} instruction file(s)`);
+        }
+      } catch (error) {
+        console.error(`[agent-context] no project instructions for ${request.agentId} in ${request.cwd}: ${String(error)}`);
+      }
     }
     try {
       const earlier = await located(request.agentId, request.provider);
