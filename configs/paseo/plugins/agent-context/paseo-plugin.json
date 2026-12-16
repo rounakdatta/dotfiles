@@ -1,0 +1,5 @@
+{
+  "id": "agent-context",
+  "description": "Gives Codex agents Claude Code's memory, and any agent a chat's earlier transcripts after a provider switch.",
+  "requirements": { "paseo": ">=0.21.0 <1.0.0" }
+}
