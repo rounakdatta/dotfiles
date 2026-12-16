@@ -37,9 +37,14 @@ export function pathsIn(input: unknown, workdir: string): string[] {
   const visit = (value: unknown) => {
     if (full()) return;
     if (typeof value === "string") {
-      const text = value.length > SCAN_CAP_CHARS ? value.slice(0, SCAN_CAP_CHARS) : value;
-      for (const m of text.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm)) words.add((m[1] ?? m[2]).trim());
-      if (text.includes("*** Begin Patch")) return;
+      let text = value.length > SCAN_CAP_CHARS ? value.slice(0, SCAN_CAP_CHARS) : value;
+      for (const m of text.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm)) {
+        if (full()) break;
+        words.add((m[1] ?? m[2]).trim());
+      }
+      // Of a patch, only what comes before it (a `cd dir && apply_patch`).
+      const patch = text.indexOf("*** Begin Patch");
+      if (patch >= 0) text = text.slice(0, patch);
       // a/b, ./a, /a/b, ~/a, and a directory named with a trailing slash (a/),
       // also when a glob, a brace list or an anchor follows (a/*.md, a/{x,y}, a/b.md#L3)
       for (const m of text.matchAll(/(?:^|[\s'"`=:(,;|&<>])((?:~\/|\.{1,2}\/|\/)?[\w.@%+~-]+(?:\/[\w.@%+~-]+)*\/?)(?=$|[\s'"`;|&)<>,:*?{}[\]#])/g)) {
@@ -57,7 +62,7 @@ export function pathsIn(input: unknown, workdir: string): string[] {
   visit(input);
   const home = process.env.HOME ?? "";
   const absolute = (word: string, base: string) => (word.startsWith("~/") ? path.join(home, word.slice(2)) : path.resolve(base, word));
-  const bases = [workdir, ...[...cds].map((dir) => absolute(dir, workdir))];
+  const bases = [workdir, ...[...cds].slice(0, 8).map((dir) => absolute(dir, workdir))];
   const out = new Set<string>(bases.slice(1));
   for (const word of words) for (const base of bases) out.add(absolute(word, base));
   return [...out];

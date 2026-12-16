@@ -12,11 +12,13 @@
 // while that file declares nothing but our command. A changed file, or a hook
 // anywhere else, is left for a person to review.
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 
 export const OUR_STATUS = "agent-context: project instructions";
-export const OUR_COMMAND_SUFFIX = "/bin/agent-context-hook";
+// configs/agents points the hook at the profile's link (home.profileDirectory,
+// ~/.nix-profile for a standalone home-manager).
+export const ourCommand = (home: string) => path.join(home, ".nix-profile", "bin", "agent-context-hook");
 
 interface HookMetadata {
   key: string;
@@ -28,9 +30,10 @@ interface HookMetadata {
   sourcePath?: string;
 }
 
-// The declared file must hold only our handler: one command ending in our
-// helper's name, absolute, with our status message.
-export async function declaresOnlyOurHook(hooksFile: string): Promise<boolean> {
+// The declared file must hold only our handler: our helper's command (as
+// written, or any path to the same file: home-manager may spell the profile
+// either way), with our status message.
+export async function declaresOnlyOurHook(hooksFile: string, command: string): Promise<boolean> {
   let declared: { hooks?: Record<string, { matcher?: string; hooks?: { type?: string; command?: string; statusMessage?: string }[] }[]> };
   try {
     declared = JSON.parse(await readFile(hooksFile, "utf8"));
@@ -40,18 +43,15 @@ export async function declaresOnlyOurHook(hooksFile: string): Promise<boolean> {
   const handlers = Object.entries(declared.hooks ?? {}).flatMap(([event, groups]) =>
     (Array.isArray(groups) ? groups : []).flatMap((group) => (group.hooks ?? []).map((handler) => ({ event, handler }))),
   );
-  return (
-    handlers.length > 0 &&
-    handlers.every(
-      ({ event, handler }) =>
-        event === "PostToolUse" &&
-        handler.type === "command" &&
-        typeof handler.command === "string" &&
-        path.isAbsolute(handler.command) &&
-        handler.command.endsWith(OUR_COMMAND_SUFFIX) &&
-        handler.statusMessage === OUR_STATUS,
-    )
-  );
+  if (handlers.length === 0) return false;
+  const resolved = async (p: string) => realpath(p).catch(() => null);
+  const want = await resolved(command);
+  for (const { event, handler } of handlers) {
+    if (event !== "PostToolUse" || handler.type !== "command" || handler.statusMessage !== OUR_STATUS || typeof handler.command !== "string") return false;
+    if (handler.command === command) continue;
+    if (!path.isAbsolute(handler.command) || want === null || (await resolved(handler.command)) !== want) return false;
+  }
+  return true;
 }
 
 // One request/response exchange with `codex app-server` over stdio (JSON lines).
@@ -126,11 +126,13 @@ export async function trustOwnHooks(options: {
   codex: string;
   codexHome: string;
   cwd: string;
+  /** The command our hook must run; by default the profile's agent-context-hook. */
+  command?: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
 }): Promise<{ trusted: string[]; alreadyTrusted: number; refused?: string }> {
   const hooksFile = path.join(options.codexHome, "hooks.json");
-  if (!(await declaresOnlyOurHook(hooksFile))) {
+  if (!(await declaresOnlyOurHook(hooksFile, options.command ?? ourCommand(process.env.HOME ?? "")))) {
     return { trusted: [], alreadyTrusted: 0, refused: `${hooksFile} declares more than our hook` };
   }
   return withAppServer(options.codex, options.env ?? process.env, options.timeoutMs ?? 20_000, async (request) => {

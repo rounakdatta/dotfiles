@@ -119,6 +119,7 @@ test("trustOwnHooks trusts our exact hook and nothing else", async () => {
   const codexHome = path.join(dir, ".codex");
   const hooksFile = path.join(codexHome, "hooks.json");
   put(hooksFile, JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command: "/home/x/.nix-profile/bin/agent-context-hook", statusMessage: OUR_STATUS }] }] } }));
+  const command = "/home/x/.nix-profile/bin/agent-context-hook";
   const hook = (key: string, extra: Record<string, unknown>) => ({ key, currentHash: `sha256:${key}`, trustStatus: "untrusted", source: "user", sourcePath: hooksFile, eventName: "postToolUse", statusMessage: OUR_STATUS, ...extra });
   const { bin, writes } = fakeCodex(dir, [
     hook("ours", {}),
@@ -128,7 +129,7 @@ test("trustOwnHooks trusts our exact hook and nothing else", async () => {
     hook("other-event", { eventName: "preToolUse" }),
     hook("trusted-already", { trustStatus: "trusted" }),
   ]);
-  const result = await trustOwnHooks({ codex: bin, codexHome, cwd: dir });
+  const result = await trustOwnHooks({ codex: bin, codexHome, cwd: dir, command });
   assert.deepEqual(result, { trusted: ["ours"], alreadyTrusted: 1 });
   const written = readFileSync(writes, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual(written, [{ edits: [{ keyPath: "hooks.state", mergeStrategy: "upsert", value: { ours: { trusted_hash: "sha256:ours" } } }], reloadUserConfig: true }]);
@@ -139,10 +140,43 @@ test("trustOwnHooks refuses a hooks.json that declares anything else, and surviv
   const codexHome = path.join(dir, ".codex");
   put(path.join(codexHome, "hooks.json"), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command: "/tmp/decoy.sh", statusMessage: OUR_STATUS }] }] } }));
   const { bin } = fakeCodex(dir, []);
-  const refused = await trustOwnHooks({ codex: bin, codexHome, cwd: dir });
+  const command = "/x/.nix-profile/bin/agent-context-hook";
+  const refused = await trustOwnHooks({ codex: bin, codexHome, cwd: dir, command });
   assert.equal(refused.trusted.length, 0);
   assert.match(refused.refused ?? "", /declares more than our hook/);
-  put(path.join(codexHome, "hooks.json"), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command: "/x/bin/agent-context-hook", statusMessage: OUR_STATUS }] }] } }));
+  // Same name, other place: not ours either.
+  put(path.join(codexHome, "hooks.json"), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command: "/tmp/evil/bin/agent-context-hook", statusMessage: OUR_STATUS }] }] } }));
+  assert.match((await trustOwnHooks({ codex: bin, codexHome, cwd: dir, command })).refused ?? "", /declares more than our hook/);
+  put(path.join(codexHome, "hooks.json"), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command, statusMessage: OUR_STATUS }] }] } }));
   const dead = fakeCodex(path.join(dir, "dead") + (mkdirSync(path.join(dir, "dead"), { recursive: true }) ? "" : ""), [], "exit");
-  await assert.rejects(trustOwnHooks({ codex: dead.bin, codexHome, cwd: dir, timeoutMs: 5_000 }), /exited|EPIPE|answer/);
+  await assert.rejects(trustOwnHooks({ codex: dead.bin, codexHome, cwd: dir, command, timeoutMs: 5_000 }), /exited|EPIPE|answer/);
+});
+
+test("pathsIn: the cd before a patch still counts, and many cds stay cheap", () => {
+  const found = pathsIn({ cmd: "cd byoc && apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: src/x.ts\n@@\n-a\n+b\n*** End Patch\nEOF" }, "/w");
+  for (const expected of ["/w/byoc", "/w/byoc/src/x.ts"]) assert.ok(found.includes(expected), expected);
+  const many = Array.from({ length: 299 }, (_, i) => `cd d${i}`).join(" && ") + "\n*** Begin Patch\n" + Array.from({ length: 3000 }, (_, i) => `*** Update File: f${i}.ts`).join("\n");
+  const t0 = performance.now();
+  const out = pathsIn({ cmd: many }, "/w");
+  assert.ok(performance.now() - t0 < 500 && out.length < 3_000, `${out.length} paths`);
+});
+
+test("declaresOnlyOurHook: another spelling of our helper's path counts, a copy elsewhere does not", async () => {
+  const { declaresOnlyOurHook } = await import("../server/codex-hooks.ts");
+  const dir = scratch();
+  put(path.join(dir, "store/bin/agent-context-hook"), "#!/bin/sh\n");
+  mkdirSync(path.join(dir, "home/.nix-profile"), { recursive: true });
+  symlinkSync(path.join(dir, "store/bin"), path.join(dir, "home/.nix-profile/bin"));
+  mkdirSync(path.join(dir, "state/profile"), { recursive: true });
+  symlinkSync(path.join(dir, "store/bin"), path.join(dir, "state/profile/bin"));
+  put(path.join(dir, "evil/bin/agent-context-hook"), "#!/bin/sh\n");
+  const ours = path.join(dir, "home/.nix-profile/bin/agent-context-hook");
+  const declare = (command: string) => {
+    put(path.join(dir, "hooks.json"), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: "command", command, statusMessage: OUR_STATUS }] }] } }));
+    return declaresOnlyOurHook(path.join(dir, "hooks.json"), ours);
+  };
+  assert.equal(await declare(ours), true);
+  assert.equal(await declare(path.join(dir, "state/profile/bin/agent-context-hook")), true);
+  assert.equal(await declare(path.join(dir, "evil/bin/agent-context-hook")), false);
+  assert.equal(await declare("agent-context-hook"), false);
 });
