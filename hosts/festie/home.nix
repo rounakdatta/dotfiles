@@ -377,6 +377,19 @@ in
         # on PATH can never replace the pinned one.
         agents.providers.antigravity.command = [ "${antigravity-cli}/bin/agy" ];
 
+        # A chat cut off mid-turn by a restart, a crash or a reboot carries on
+        # by itself: Paseo's own restart recovery sends it this prompt once the
+        # daemon (and its plugins) are back. It takes only chats that were
+        # running, never one waiting on you, nor Paseo Hub's daemon-run agents.
+        # hopkins' task runs take it as the run working again.
+        agents.resumeOnStartup = true;
+        agents.resumePrompt = builtins.concatStringsSep " " [
+          "Paseo restarted and cut your last turn off. Pick the work up where it stopped:"
+          "first check what had already happened (files, commits, running jobs, messages sent,"
+          "anything irreversible such as a payment or a deploy), so nothing is done twice;"
+          "then carry on to the end."
+        ];
+
         # Codex reads instructions and skills from its project root down to
         # the session's directory. The root is the nearest directory holding
         # .agents-root, which configs/agents puts in ~/personal and ~/work, so
