@@ -42,6 +42,9 @@ in
       set PATH $PATH /opt/homebrew/bin
       set PATH $PATH /opt/homebrew/opt/node@18/bin
       set PATH $PATH /Applications/Obsidian.app/Contents/MacOS
+      # Homebrew links `paseo` too, but an upgrade that fails halfway takes the
+      # link with it (17 Dec 2026), and the Paseo daemon can't start without it.
+      set PATH $PATH /Applications/Paseo.app/Contents/Resources/bin
       set JAVA_HOME /usr/libexec/java_home
       set ANDROID_HOME /opt/homebrew/share/android-commandlinetools
       set PATH $ANDROID_HOME/platform-tools $ANDROID_HOME/cmdline-tools/latest/bin $PATH
