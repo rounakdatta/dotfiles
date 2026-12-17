@@ -21,6 +21,7 @@
   system.primaryUser = user.username;
 
   networking.hostName = "trueswiftie";
+  networking.computerName = "trueswiftie"; # the name in System Settings and AirDrop, which hostName leaves alone
 
   users.users.${user.username} = {
     # workaround for https://github.com/nix-community/home-manager/issues/4026
