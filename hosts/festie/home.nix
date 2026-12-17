@@ -1,27 +1,6 @@
 { config, pkgs, user, ... }:
 
 let
-  # Beads (`bd`) for programs.paseo.beads below, at 1.3.3 or newer: earlier
-  # releases let a cloned repo's committed `.beads/.env` or remote URL run a
-  # command, and the nixpkgs pinned here has 1.3.2. This is the upstream
-  # release binary, which is linked against /lib64/ld-linux-x86-64.so.2, so it
-  # is patched to Nix's glibc rather than trusting the image to carry that path.
-  beads = pkgs.stdenv.mkDerivation rec {
-    pname = "beads";
-    version = "1.3.4";
-    src = pkgs.fetchurl {
-      url = "https://github.com/gastownhall/beads/releases/download/v${version}/beads_${version}_linux_amd64.tar.gz";
-      hash = "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=";
-    };
-    sourceRoot = ".";
-    nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-    installPhase = ''
-      runHook preInstall
-      install -Dm755 bd $out/bin/bd
-      runHook postInstall
-    '';
-  };
-
   # Antigravity's CLI (`agy`), for Paseo's built-in Antigravity provider, which
   # needs 1.1.15 or newer. nixpkgs at this pin has 1.4.8; this is the same
   # Google release binary at 1.5.2. `agy` updates itself in the background, but
@@ -437,29 +416,12 @@ in
         ];
       };
 
-      # Third-party code that runs unsandboxed as this user, so pinned to
-      # versions whose server code was read. paseo-beads (omercnet, MIT) only
-      # reads; pr-radar (omercnet, MIT) reads, and writes only on a click.
+      # Third-party code here runs unsandboxed as this user, so it is pinned to
+      # a version whose server code was read.
       # Each app checks requirements.paseo against its OWN version, and the
       # apps update themselves ahead of this daemon: a plugin whose range stops
       # at the daemon's minor vanishes from the apps (it did at app 0.17.4).
       plugins = {
-        # Open pull requests you wrote or were asked to review, sorted by who
-        # has to act next. Runs `gh search prs`, `gh search issues`, `gh api
-        # user` and one GraphQL query, with the gh login already on PATH.
-        pr-radar = {
-          npm = "@omercnet/paseo-pr-radar";
-          # 4.0.0, for Paseo 0.20.3+ (daemon and apps). Unprompted it only
-          # reads, from GitHub; only a click in its Start-agent dialog does git
-          # clone, fetch and worktree under its source folder (~/src unless
-          # set), and runs a routing script if one is set (none is). New in 4:
-          # opt-in "needs you" notifications that poll GitHub every 2 min (left
-          # off), and a githubHost setting (left empty).
-          version = "4.0.0";
-          integrity = "sha512-4t3r0iAJ1EM3KHIAQc95lKtloLRdOr8JvP8AAvqoyWDJ5+bw2JHakOlmv0phhldEgspZbtPEnyCGggNaw+8CdA==";
-        };
-        # Each workspace's Beads queue, through `bd --readonly`, from the
-        # trackers declared in `beads` below.
         # Ours, in configs/paseo/plugins: Claude Code's MCP servers for Codex
         # agents, picked by their working directory (see configs/agents).
         agent-mcp.src = ../../configs/paseo/plugins/agent-mcp;
@@ -468,13 +430,6 @@ in
         # Claude Code and Codex, its earlier transcripts for whichever agent
         # now has it. Needs Paseo 0.21, where a chat can switch provider.
         agent-context.src = ../../configs/paseo/plugins/agent-context;
-        paseo-beads = {
-          npm = "@omercnet/paseo-beads";
-          # 4.0.0, for Paseo 0.20+: its server half is byte-identical to 3.1.3's;
-          # the app half gains tabs, badges and a composer pill.
-          version = "4.0.0";
-          integrity = "sha512-RfFlK7FduDxr3NSpoa43+TLaFTGAXo0ESjisb10jnPtWzjJcoeXxqettt4WdoNrYMJcGP3GN92Z4+w180yN2Qw==";
-        };
         # Both Claude orgs behind every chat (ChoqueCastroLD, MIT). A
         # workspace's chats run with CLAUDE_CONFIG_DIR set to a link the plugin
         # repoints, so they change account without a restart. It writes the
@@ -507,12 +462,6 @@ in
           rev = "b1a940af052125fe7c12c4ef351c3159cecdec9b"; # v0.5.3: fast and lean, one language (hopkins#10); includes 0.5.2 and 0.5.1
           hash = "sha256-W5Eg4GHXfwlILD0bu2N9h+j0pi9KP7KSsBBVDZPSbvg=";
         };
-      };
-
-      # A tracker for each project above (personal, work), kept outside them.
-      beads = {
-        enable = true;
-        package = beads;
       };
     };
 
