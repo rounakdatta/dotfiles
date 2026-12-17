@@ -107,7 +107,14 @@
     casks = [
       "visual-studio-code"
       "google-chrome"
-      "nextcloud"
+      # greedy: brew skips casks that update themselves, but this one sat on
+      # 33.0.5 from June to December 2026. That version never notices files
+      # added from elsewhere to folders created on this Mac, so "Always keep
+      # downloaded" silently missed them.
+      {
+        name = "nextcloud";
+        greedy = true;
+      }
       "vlc"
       "etcher"
       "bluesnooze"
