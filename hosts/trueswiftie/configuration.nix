@@ -21,6 +21,7 @@
   system.primaryUser = user.username;
 
   networking.hostName = "trueswiftie";
+  networking.computerName = "trueswiftie"; # the name in System Settings and AirDrop, which hostName leaves alone
 
   users.users.${user.username} = {
     # workaround for https://github.com/nix-community/home-manager/issues/4026
@@ -40,6 +41,25 @@
   services.nextdns = {
     enable = true;
     arguments = [ "-config" "379869" ]; # yeah feel free to use mine, just drop me a line that you're
+  };
+
+  # Paseo's port answers this Mac and NetBird (utun100) and nothing else,
+  # whatever address the daemon listens on; see configs/paseo/netbird.nix.
+  # pf.conf evaluates every com.apple/* anchor, so these rules load beside
+  # macOS's own. `no state` keeps connections that are already open when they
+  # load. Path and label are those of lyric-tools' remote-agents-setup.sh, so
+  # that its `check` finds them.
+  environment.etc."lyric/agent-ports.pf".text = ''
+    pass in quick on lo0 proto tcp to any port 6767 no state
+    pass in quick on utun100 proto tcp to any port 6767 no state
+    block drop in quick proto tcp to any port 6767
+  '';
+  launchd.daemons.agent-ports = {
+    command = "/sbin/pfctl -E -a com.apple/lyric-agent-ports -f ${config.environment.etc."lyric/agent-ports.pf".source}";
+    serviceConfig = {
+      Label = "tech.lyric.agent-ports";
+      RunAtLoad = true;
+    };
   };
 
   # TODO: generalize the username here

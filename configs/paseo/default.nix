@@ -191,8 +191,8 @@ let
 in
 {
   # defaults.nix: the agent settings every host shares. service.nix: the
-  # daemon as a launchd agent, for a Mac.
-  imports = [ ./defaults.nix ./service.nix ];
+  # daemon as a launchd agent, for a Mac. netbird.nix: that daemon over the VPN.
+  imports = [ ./defaults.nix ./service.nix ./netbird.nix ];
 
   options.programs.paseo = {
     enable = lib.mkOption {
@@ -342,6 +342,8 @@ in
         # does with a file it cannot parse: leave it. It holds pairing state,
         # the daemon password hash and anything saved from the app, and a
         # parse error is likelier to be a half-finished write than corruption.
+        # The umask keeps it private to this user, as Paseo does.
+        umask 077
         if [ ! -s "${configFile}" ]; then
           "$JQ_BIN" '.' "${declaredFile}" > "${configFile}"
         elif "$JQ_BIN" -e . "${configFile}" >/dev/null 2>&1; then
