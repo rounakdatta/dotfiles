@@ -451,16 +451,17 @@ in
         # at the right moment in one "hopkins" conversation, plus daily notes,
         # open loops noticed in conversations, tasks done at a time ("at 8pm, do
         # my web check-in") that retry wisely, check-ins (Yes / Not today, or a
-        # mood slider) and repeats that stop once a check holds. Needs Paseo
-        # 0.16.1 or later. Its server runs a localhost MCP server for the
-        # agents and calls the model endpoint kept with its key in
-        # ~/.paseo/plugin-data/hopkins/llm-key; nothing else leaves the host.
+        # mood slider), repeats that stop once a check holds, and bills that
+        # stay until they are paid. Needs Paseo 0.16.1 or later. Its server runs
+        # a localhost MCP server for the agents, calls the model endpoint kept
+        # with its key in ~/.paseo/plugin-data/hopkins/llm-key, and asks the
+        # bills feed set in its settings; nothing else leaves the host.
         # Pinned to a release commit.
         hopkins.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "hopkins";
-          rev = "b1a940af052125fe7c12c4ef351c3159cecdec9b"; # v0.5.3: fast and lean, one language (hopkins#10); includes 0.5.2 and 0.5.1
-          hash = "sha256-W5Eg4GHXfwlILD0bu2N9h+j0pi9KP7KSsBBVDZPSbvg=";
+          rev = "e0e2bfc49813bcd4ebcd9edeb54cd065d7adcadb"; # v0.6.0: bills, each on the list until it is paid (hopkins#11)
+          hash = "sha256-WBHHwB/xalaXneFZeDnER7L+HI6qmDYrs3c69ZrzAjE=";
         };
       };
     };
