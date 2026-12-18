@@ -463,6 +463,20 @@ in
           rev = "e0e2bfc49813bcd4ebcd9edeb54cd065d7adcadb"; # v0.6.0: bills, each on the list until it is paid (hopkins#11)
           hash = "sha256-WBHHwB/xalaXneFZeDnER7L+HI6qmDYrs3c69ZrzAjE=";
         };
+        # Ours (rounakdatta/paseo-ink, MIT): an Ink (get.ink) whiteboard beside
+        # a chat, turned on per chat with the Canvas pill. The chat's agent
+        # draws the system it builds on it, with a chip under each part for
+        # the PR that built it. Needs Paseo 0.21.5 or later. Its server calls
+        # Ink's API (the board, its access settings and the questions pinned on
+        # it; each board's token stays in ~/.paseo/plugin-data/ink) and runs
+        # `gh api graphql` for PR states; nothing else leaves the host. Pinned
+        # to a release commit.
+        ink.src = pkgs.fetchFromGitHub {
+          owner = "rounakdatta";
+          repo = "paseo-ink";
+          rev = "0dc49f431797cda3776b45eb7c2cf87785487268"; # v0.1.0
+          hash = "sha256-kw4AKM6jHHoMTlGoP1BuTH34yD6oE33SE+dhREk4tr8=";
+        };
       };
     };
 
