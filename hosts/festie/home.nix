@@ -460,8 +460,8 @@ in
         hopkins.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "hopkins";
-          rev = "c42d5e6bfcac0f659428016941b0297a8442d6a9"; # v0.6.1: only the conversation's own bridge counts as the conversation (hopkins#12)
-          hash = "sha256-Hern9jWY7+YSljQWqubXLlP4Kw6IGkqObjWAQ/ctrSM=";
+          rev = "beb90bedfaf6e98304bbb247415d762c1986cbb1"; # v0.6.2: bills on your own days, in your feed's own words (hopkins#13)
+          hash = "sha256-YDZW1n1w6IvYTsULJjMWfuIA8KBbXJQJyGR+GGF5cPE=";
         };
         # Ours (rounakdatta/paseo-ink, MIT): an Ink (get.ink) whiteboard beside
         # a chat, turned on per chat with the Canvas pill. The chat's agent
