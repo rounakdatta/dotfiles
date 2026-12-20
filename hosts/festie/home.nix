@@ -460,8 +460,8 @@ in
         hopkins.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "hopkins";
-          rev = "c42d5e6bfcac0f659428016941b0297a8442d6a9"; # v0.6.1: only the conversation's own bridge counts as the conversation (hopkins#12)
-          hash = "sha256-Hern9jWY7+YSljQWqubXLlP4Kw6IGkqObjWAQ/ctrSM=";
+          rev = "beb90bedfaf6e98304bbb247415d762c1986cbb1"; # v0.6.2: bills on your own days, in your feed's own words (hopkins#13)
+          hash = "sha256-YDZW1n1w6IvYTsULJjMWfuIA8KBbXJQJyGR+GGF5cPE=";
         };
         # Ours (rounakdatta/paseo-ink, MIT): an Ink (get.ink) whiteboard beside
         # a chat, turned on per chat with the Canvas pill. The chat's agent
@@ -474,8 +474,8 @@ in
         ink.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "paseo-ink";
-          rev = "0dc49f431797cda3776b45eb7c2cf87785487268"; # v0.1.0
-          hash = "sha256-kw4AKM6jHHoMTlGoP1BuTH34yD6oE33SE+dhREk4tr8=";
+          rev = "a59195a0cdd981a586e9e9aed6bdd2c28c569b74"; # v0.1.1: each chat's own canvas (paseo-ink#1)
+          hash = "sha256-OB7iPDgFf7Xf8AH5HGpIk9kWSk8lwbdDYwf9lbG5iEA=";
         };
       };
     };
