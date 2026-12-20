@@ -474,8 +474,8 @@ in
         ink.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "paseo-ink";
-          rev = "0dc49f431797cda3776b45eb7c2cf87785487268"; # v0.1.0
-          hash = "sha256-kw4AKM6jHHoMTlGoP1BuTH34yD6oE33SE+dhREk4tr8=";
+          rev = "a59195a0cdd981a586e9e9aed6bdd2c28c569b74"; # v0.1.1: each chat's own canvas (paseo-ink#1)
+          hash = "sha256-OB7iPDgFf7Xf8AH5HGpIk9kWSk8lwbdDYwf9lbG5iEA=";
         };
       };
     };
