@@ -430,22 +430,16 @@ in
         # Claude Code and Codex, its earlier transcripts for whichever agent
         # now has it. Needs Paseo 0.21, where a chat can switch provider.
         agent-context.src = ../../configs/paseo/plugins/agent-context;
-        # Both Claude orgs behind every chat (ChoqueCastroLD, MIT). A
-        # workspace's chats run with CLAUDE_CONFIG_DIR set to a link the plugin
-        # repoints, so they change account without a restart. It writes the
-        # logins in ~/.claude, ~/.claude.json and ~/.claude-<name>, and sends
-        # each token only to api.anthropic.com. Not on npm: pinned to the 1.7.0
-        # commit that was read, with the fixes two orgs of one person need
-        # (the patch says which).
-        seamless-claude-accounts.src = pkgs.applyPatches {
-          name = "paseo-seamless-claude-accounts-1.7.0";
-          src = pkgs.fetchFromGitHub {
-            owner = "ChoqueCastroLD";
-            repo = "paseo-seamless-claude-accounts";
-            rev = "9db99b1fadb824979ccfb74053a27bdda7674bff";
-            hash = "sha256-4MlH2jazj+Jh/wGsQTaBvy6+lLJDwfR0/tidir4maPw=";
-          };
-          patches = [ ../../configs/paseo/plugins/seamless-claude-accounts.patch ];
+        # Our fork of ChoqueCastroLD's plugin (MIT) keeps one priority list
+        # for Claude and Codex subscriptions and optional API keys. It includes
+        # the fixes for separate Claude orgs and preserving MCP credentials.
+        # Logins and keys stay in the user's CLI and plugin directories.
+        # Requires Paseo 0.21.5 or later.
+        seamless-claude-accounts.src = pkgs.fetchFromGitHub {
+          owner = "rounakdatta";
+          repo = "paseo-seamless-claude-accounts";
+          rev = "64fed34cb2805fcde8bbb0be3f00762d001b3ee8"; # 1.8.0-beta.2
+          hash = "sha256-qNmG1UVZJr8/P1IDphm2eb0+fH73qNsrnlxxqVtZq88=";
         };
         # Ours (rounakdatta/hopkins, MIT): reminders said to any agent come back
         # at the right moment in one "hopkins" conversation, plus daily notes,
