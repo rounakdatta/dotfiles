@@ -12,7 +12,6 @@
     systemPackages = with pkgs; [
       fish
       kitty
-      tailscale
     ];
   };
 
@@ -50,6 +49,7 @@
       "guumaster/tap"
       "rana-gmbh/netfluss"
       "oven-sh/bun"
+      "netbirdio/tap"
     ];
 
     # `brew list <>` can help pinpoint package name
@@ -176,6 +176,7 @@
       "google-drive"
       "rana-gmbh/netfluss/netfluss"
       "alienator88-sentinel"
+      "netbirdio/tap/netbird-ui" # Lyric's NetBird VPN; pulls in the netbird CLI. Sign-in is lyric-tools' netbird-setup.sh
     ];
 
     # `mas search <>` can help pinpoint package name
