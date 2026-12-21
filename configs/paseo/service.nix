@@ -18,12 +18,20 @@ let
     name = "paseo-daemon";
     runtimeInputs = [ pkgs.jq ];
     text = ''
+      # Homebrew links `paseo` into /opt/homebrew/bin, but an upgrade that
+      # fails halfway takes the link with it (17 and 21 Dec 2026), and then
+      # the daemon never came back. The app carries its own copy.
+      PATH="$PATH:/Applications/Paseo.app/Contents/Resources/bin"
+
       status() { paseo daemon status --json 2>/dev/null | jq -r ".$1"; }
 
+      # No Paseo at all, as while it is being reinstalled: a switch has
+      # nothing to hand over, and the daemon starts as soon as Paseo is back,
+      # rather than exit, which launchd would retry every ten seconds.
       if ! command -v paseo >/dev/null 2>&1; then
-        echo "paseo-daemon: paseo is not installed" >&2
-        sleep 300 # rather than let launchd retry every ten seconds
-        exit 1
+        if [ "''${1:-}" = apply ]; then exit 0; fi
+        echo "paseo-daemon: waiting for Paseo to be installed" >&2
+        until command -v paseo >/dev/null 2>&1; do sleep 10; done
       fi
 
       # `paseo-daemon apply`: settings and projects reach a daemon only
