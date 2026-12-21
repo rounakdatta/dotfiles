@@ -155,7 +155,6 @@
       "codex-app"
       "antigravity"
       "antigravity-cli" # agy, its terminal agent
-      "paseo" # desktop + phone front-end for the Claude Code / Codex / OpenCode agents; links the paseo CLI too
       "cap"
       "temurin@21"
       "zulu@8" # native arm64 Java 8 for legacy Swing apps like the TDS RPU; temurin@8 is Intel-only
@@ -177,6 +176,19 @@
       "rana-gmbh/netfluss/netfluss"
       "alienator88-sentinel"
     ];
+
+    # Paseo: desktop + phone front-end for the Claude Code / Codex / OpenCode
+    # agents; links the paseo CLI too. Pinned, because it updates itself and a
+    # brew upgrade is what takes the daemon down. Homebrew 7 upgrades such
+    # casks on every switch, and an upgrade first runs the cask's uninstall
+    # steps: quit the app, `paseo daemon stop --force`, which ends every
+    # running agent. On 21 Dec 2026 the upgrade then failed on a backup a
+    # failed upgrade had left in the Caskroom on 17 Dec, took the `paseo` link
+    # with it, and launchd could not start the daemon again. nix-darwin's cask
+    # options have no pin, hence the raw Brewfile line.
+    extraConfig = ''
+      cask "paseo", pin: true, trusted: true
+    '';
 
     # `mas search <>` can help pinpoint package name
     masApps = { };
