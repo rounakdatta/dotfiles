@@ -438,8 +438,8 @@ in
         seamless-claude-accounts.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "paseo-seamless-claude-accounts";
-          rev = "64fed34cb2805fcde8bbb0be3f00762d001b3ee8"; # 1.8.0-beta.2
-          hash = "sha256-qNmG1UVZJr8/P1IDphm2eb0+fH73qNsrnlxxqVtZq88=";
+          rev = "91bb24df73235bb1d036382bc969c5db76d6259c"; # 1.8.0-beta.3
+          hash = "sha256-SIfqfYaaqIOB4p/Ljab9deS7Jzz5ujBwhASFTE7Sw+E=";
         };
         # Ours (rounakdatta/hopkins, MIT): reminders said to any agent come back
         # at the right moment in one "hopkins" conversation, plus daily notes,
