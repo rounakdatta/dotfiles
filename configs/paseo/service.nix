@@ -34,12 +34,18 @@ let
         until command -v paseo >/dev/null 2>&1; do sleep 10; done
       fi
 
+      # What the dotfiles declare, for a daemon that is up.
+      apply() {
+        ${lib.optionalString cfg.netbird.enable "paseo-netbird-listen || true"}
+        paseo-apply-declared
+      }
+
       # `paseo-daemon apply`: settings and projects reach a daemon only
       # through its API, so a switch, which leaves the daemon running, hands
       # them over this way.
       if [ "''${1:-}" = apply ]; then
         if [ "$(status connectedDaemon)" = reachable ]; then
-          paseo-apply-declared
+          apply
         fi
         exit 0
       fi
@@ -58,7 +64,7 @@ let
         for _ in $(seq 60); do
           sleep 5
           if [ "$(status connectedDaemon)" = reachable ]; then
-            paseo-apply-declared
+            apply
             break
           fi
         done

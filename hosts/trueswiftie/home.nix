@@ -140,6 +140,7 @@
     paseo = {
       enable = true;
       service.enable = true;
+      netbird.enable = true; # the phone gets here over the VPN, not Paseo's relay
       projects = {
         personal = "${config.home.homeDirectory}/personal";
         work = "${config.home.homeDirectory}/work";
