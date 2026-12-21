@@ -64,6 +64,7 @@
             ./hosts/trueswiftie/configuration.nix
             ./hosts/trueswiftie/software.nix
             ./hosts/trueswiftie/desktop.nix
+            ./hosts/trueswiftie/vpn.nix
             home-manager.darwinModules.home-manager
             {
               home-manager.useGlobalPkgs = true;
