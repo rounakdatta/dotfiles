@@ -394,7 +394,7 @@ in
         cron = "0 1,9,17 * * *";
         timezone = "Asia/Kolkata";
         cwd = "${config.home.homeDirectory}/work";
-        provider = "claude/claude-opus-5-5";
+        provider = "claude/claude-opus-5-6";
         mode = "bypassPermissions";
         thinking = "max";
         prompt = builtins.concatStringsSep " " [
