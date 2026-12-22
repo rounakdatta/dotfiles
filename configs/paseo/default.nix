@@ -255,7 +255,7 @@ in
           provider = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = null;
-            example = "claude/claude-opus-5-5";
+            example = "claude/claude-opus-5-6";
           };
           mode = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
