@@ -225,6 +225,11 @@ in
     # OpenCode cannot upgrade a store install, so its update check would only
     # cost a request at every start.
     sessionVariables.OPENCODE_DISABLE_AUTOUPDATE = "true";
+
+    # Where agents put temporary files on this machine, and what clears them: the
+    # agentfest-tidy CronJob (homelab.setup, kubernetes/apps/agentfest/tidy).
+    # Claude Code loads every file in ~/.claude/rules into every session.
+    file.".claude/rules/scratch.md".source = ./scratch-rule.md;
   };
 
   # The GPG key is passphrase-protected, and on a headless box that is the
