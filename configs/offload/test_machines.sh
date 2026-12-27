@@ -22,12 +22,11 @@ docker network create offload-test
 for name in red blue; do
   docker run -d --name "$name" --network offload-test --network-alias workers -v "$keys:/keys:ro" offload-test bash -c "
     install -m 600 /keys/host ~/host
-    exec /usr/sbin/sshd -D -e -p 2222 -h ~/host -o AuthorizedKeysFile=/keys/client.pub -o StrictModes=no -o UsePAM=no -o MaxSessions=100 \
+    exec /usr/sbin/sshd -D -e -p 2222 -h ~/host -o AuthorizedKeysFile=/keys/client.pub -o StrictModes=no -o UsePAM=no -o MaxSessions=100 -o PidFile=none \
       -o 'SetEnv=OFFLOAD_NAME=$name PATH=/usr/local/bin:/usr/bin:/bin'"
 done
-docker run --rm --network offload-test -v "$keys:/keys:ro" -v "$PWD:/src:ro" -e OFFLOAD=offload offload-test bash -c '
+docker run --rm --network offload-test -v "$keys:/keys:ro" -v "$PWD:/src:ro" -e LIVE=offload offload-test bash -c '
   install -Dm 644 /keys/offload.json ~/.config/offload.json && install -m 600 /keys/client ~/client
-  python3 /src/test_offload.py -v "$@"' - "$@" && ok=0 || ok=$?
-docker logs red 2>&1 | grep -viE "accepted|disconnect|listening" | tail -5 || true
+  python3 /src/test_offload.py -v "$@"' - "$@" && ok=0 || { ok=$?; docker logs red; }
 docker rm -f red blue > /dev/null; docker network rm offload-test > /dev/null; rm -r "$keys"
 exit "$ok"

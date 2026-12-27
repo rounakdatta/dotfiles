@@ -626,7 +626,8 @@ class Sending:
         paths = sorted(self.needs.folders | self.needs.files)
         if not paths:
             return 0
-        done = subprocess.run([*self.rsync, "-rlptR", "--delete", "--stats", *(f"--filter={r}" for r in rules), *paths, f"{self.to.address}:/"],
+        # (the whole list at once: folder by folder, 20,000 files took 5.6 s instead of 1.6 s over a line of 200 ms)
+        done = subprocess.run([*self.rsync, "-rlptR", "--no-inc-recursive", "--delete-before", "--stats", *(f"--filter={r}" for r in rules), *paths, f"{self.to.address}:/"],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
         if done.returncode not in (0, 24):  # 24: a file went away meanwhile, as files do while people work
             raise OSError(f"sending failed: {(done.stderr.strip() or str(done.returncode)).splitlines()[-1]}")

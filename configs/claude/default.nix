@@ -467,7 +467,11 @@ let
       SessionEnd = lib.optionals isDarwin [{ hooks = trackerHook; }];
 
       PostToolUse =
-        lib.optionals isDarwin [{ matcher = "AskUserQuestion"; hooks = trackerHook; }]
+        lib.optionals config.programs.offload.enable [{
+          matcher = "Bash";
+          hooks = [{ type = "command"; command = "${config.programs.offload.hint}"; timeout = 5; }];
+        }]
+        ++ lib.optionals isDarwin [{ matcher = "AskUserQuestion"; hooks = trackerHook; }]
           # bash-history: writes each Bash tool call into atuin. atuin refuses
           # without $ATUIN_SESSION, which only its shell integration sets -- and a
           # session Codeman launches never has it. On festie this failed on every

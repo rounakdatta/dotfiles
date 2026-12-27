@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""python3 test_offload.py          the parts, by themselves
-   OFFLOAD=offload python3 test_offload.py   also the whole thing, against the workers this machine is set up with"""
+"""python3 test_offload.py                the parts, by themselves
+   LIVE=offload python3 test_offload.py   also that command as a whole, with the machines it is set up with"""
 import json, os, shutil, signal, subprocess, sys, tempfile, threading, time, unittest, urllib.request
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import offload
 
-LIVE = os.environ.pop("OFFLOAD", "")
+LIVE = os.environ.get("LIVE")
 
 
 class Project(unittest.TestCase):
@@ -150,7 +150,7 @@ class Parts(Project):
         self.assertEqual([os.path.exists(f"{self.home}/personal/{n}") for n in ("old", "new")], [False, True])
 
 
-@unittest.skipUnless(LIVE, "set OFFLOAD to the command")
+@unittest.skipUnless(LIVE, "set LIVE to the command")
 class Live(Project):
     def popen(self, *words, env=None, cwd=None, **more):
         return subprocess.Popen([LIVE, *words], cwd=cwd or self.at, env={**os.environ, **(env or {})}, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
