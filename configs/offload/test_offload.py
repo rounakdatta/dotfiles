@@ -38,6 +38,7 @@ class Parts(Project):
         self.addCleanup(shutil.rmtree, home, True)
         self.set("HOME", home)
         self.set("STATE", f"{home}/.cache/offload")
+        self.set("MADE_THERE", f"{home}/.cache/offload/made-there")
         self.set("config", lambda: {"keepHere": ["~/work"], "workers": ""})
         self.set("IN_THE_IMAGE", (f"{home}/.nix-profile",))
         os.environ["HOME"] = home
