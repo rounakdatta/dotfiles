@@ -296,6 +296,9 @@ class Live(Project):
         self.write("a.txt", "3\n")
         self.assertEqual(self.off("cat a.txt; ls; touch -r a.txt /tmp/.time; echo 4 > a.txt; touch -r /tmp/.time a.txt"), "3\na.txt\nlink\nrun.sh\n", "what went here must go there")
         self.assertEqual(self.read("a.txt"), "4\n", "as long and as old as before")
+        self.off("echo 5 > a.txt; echo 6 > locked; chmod 0 locked")
+        self.assertIn("could not be read", self.notes)
+        self.assertEqual(self.read("a.txt"), "5\n", "the others come back all the same")
 
     def test_dependencies_stay_there(self):
         self.off("mkdir -p node_modules/x lib/.venv && echo 1 > node_modules/x/i.js && echo 2 > lib/.venv/v && echo 3 > lib/kept")
@@ -408,7 +411,12 @@ class Live(Project):
         os.unlink(f"{self.at}/old"), shutil.rmtree(f"{self.at}/older"), os.rename(f"{self.at}/before", f"{self.at}/after"), self.write("draft", "")
         self.assertEqual(self.off("ls; echo > made; echo > result; echo > passing"), "a.txt\nafter\napp\ndraft\npassing\n")
         os.unlink(f"{self.at}/draft"), os.unlink(f"{self.at}/result")
-        self.assertEqual(self.off("ls"), "a.txt\nafter\napp\nmade\npassing\n", "what we have made of its results holds, too")
+        second = self.begin("echo begun; ls; sleep 2; echo theirs > both")
+        self.write("both", "mine\n")
+        self.assertEqual(self.end(second), "a.txt\nafter\napp\nmade\npassing\n", "what we have made of its results holds, too")
+        self.assertEqual(self.read("both"), "mine\n")
+        os.unlink(f"{self.at}/both")
+        self.assertEqual(self.off("ls"), "a.txt\nafter\napp\nmade\npassing\n", "nor is there anything left of what gave way to ours")
         self.write("app/draft", "")
         self.off(f"echo > result; touch {stop}", cwd=f"{self.at}/app")
         shutil.rmtree(f"{self.at}/app")

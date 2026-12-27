@@ -357,7 +357,8 @@ def serve(job):
         pipe.close()
 
     for folder in job["make"]:
-        os.makedirs(folder, exist_ok=True)
+        with suppress(OSError):  # another job has put a file there
+            os.makedirs(folder, exist_ok=True)
     stamp(job["paths"])
     watch = [p for p in job["paths"] if not p.endswith("/.git")]
     with suppress(OSError), open("/proc/self/oom_score_adj", "w") as f:
@@ -794,7 +795,7 @@ class Sending:
         # (that window: times are the same to the nanosecond, or two edits within a second pass for one)
         done = subprocess.run(["rsync", "-e", shlex.join(self.to.ssh()), "-lptR", "--no-implied-dirs", "--modify-window=-1", "--compress", "--compress-choice=zstd", "--compress-level=1", "--timeout=90",
                                *(["--from0", "--files-from=-"] if names else []), *args], input=b"\0".join(os.fsencode(p[1:]) for p in names), capture_output=True, cwd="/")
-        errors = done.stderr.decode(errors="replace").strip().splitlines()
+        errors = [e for e in done.stderr.decode(errors="replace").splitlines() if not e.startswith("rsync error:")]  # (that is only its summary)
         # 24: a file went away meanwhile, as files do while people work. 23 from the end that sends: one that it cannot read.
         if done.returncode not in (0, 24) and not (done.returncode == 23 and errors and all("[sender" in e for e in errors)):
             raise OSError(errors[0] if errors else f"rsync ended with {done.returncode}")
@@ -814,7 +815,7 @@ class Sending:
         return known
 
     def remember(self, came):
-        """Takes a note of what came back, even if it is gone again by now: for the jobs that run beside us, and for the next ones in these folders."""
+        """Takes a note of what a job has made: for the jobs that run beside us, and for the next ones in these folders."""
         with lock("notes"):
             save(self.note(self.id), came)
             for root in self.needs.all():
@@ -964,8 +965,9 @@ class Sending:
         if fetch:  # (by their contents: a build may give every file the same time)
             how = ("--checksum", "--ignore-missing-args", "--backup", f"--backup-dir={aside}")
             unread = self.insist(lambda: self.rsync(*how, f"{self.to.address}:/", "/", names=fetch))[1]
-        if folders or fetch:
-            self.remember(dict.fromkeys(folders, ()) | {p: state_of(p) or (time.time_ns(), 0, *new[p][2:]) for p in fetch})
+        if folders or files:  # (where we have kept ours, or it is gone again, what is there is another one)
+            there = {p: (time.time_ns(), 0, *new[p][2:]) for p in files}
+            self.remember(dict.fromkeys(folders, ()) | there | {p: now for p in fetch if (now := state_of(p))})
         for path in sorted(deleted - ours, reverse=True):  # (a folder comes after what was in it)
             if os.path.isdir(path) and not os.path.islink(path):
                 with suppress(OSError):  # something of ours is still in it
