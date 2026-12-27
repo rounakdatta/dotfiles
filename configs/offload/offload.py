@@ -277,6 +277,17 @@ def snapshot(roots, but=(".git",)):
     return seen
 
 
+def reported(since):
+    """What other jobs have told about since then: path -> its state at their end."""
+    found = {}
+    for result in glob.glob(f"{STATE}/results/*"):
+        with suppress(OSError):
+            if os.path.getmtime(result) > since:
+                for path, what in json.loads(read(result))["new"].items():
+                    found[path] = max(tuple(what), found.get(path, ()))
+    return found
+
+
 def changes(before, roots, loose, since):
     """What has happened under the roots, and the new files loose in those other folders: a script may have made up their names."""
     def is_gone(path):  # rather than in a folder that we may no longer read
@@ -290,14 +301,15 @@ def changes(before, roots, loose, since):
     after = snapshot(roots)
     # A whole project, or a file that was named: that is an accident rather than a wish.
     lost = [p for p in roots if p in before and (p not in after or (after[p] and not before[p]))]
-    new = {p: now for p, now in after.items() if before.get(p) != now and p not in lost}
+    new = {p: now for p, now in after.items() if p not in lost}
     for folder in loose:
         with suppress(OSError), os.scandir(folder) as entries:
             for e in entries:
                 with suppress(OSError):  # (temporary files come and go)
                     if e.path not in after and LOOSE.fullmatch(e.name) and e.is_file(follow_symlinks=False) and e.stat().st_ctime > since:
                         new[e.path] = state(e.stat())
-    return {"new": new, "deleted": [p for p in before if p not in after and is_gone(p) and not within(p, lost)]}
+    new = {p: now for p, now in new.items() if before.get(p) != now}
+    return {"new": new, "deleted": [p for p in before if p not in after and within(p, roots) and not within(p, lost) and is_gone(p)]}
 
 
 # -- the other machine's side: offload --worker ... -----------------------------------------------
@@ -355,7 +367,9 @@ def serve(job):
         with turn({k: job[k] for k in ("id", "command", "paths", "secrets", "serves")}, gone=lambda: line.poll(0)):
             before, began = snapshot(watch), time.time()
             code, cpu = run(job["command"], job["cwd"], {**os.environ, **job["env"], "OFFLOAD": "1"}, started)
-            result = {"code": code, "seconds": round(time.time() - began), "cpu": cpu, **changes(before, watch, job["loose"], began)}
+            seconds = round(time.time() - began)
+            before |= reported(began)  # that is theirs, also if this one has deleted it since
+            result = {"code": code, "seconds": seconds, "cpu": cpu, **changes(before, watch, job["loose"], began)}
     finally:
         for path in set(job["secrets"]).difference(*(j["secrets"] for j in running("jobs") + running("waiting"))):
             remove(path)
@@ -779,7 +793,7 @@ class Sending:
         """Copies files between here and there, all of its arguments or just those names. Returns what it says, and what it could not read."""
         # (that window: times are the same to the nanosecond, or two edits within a second pass for one)
         done = subprocess.run(["rsync", "-e", shlex.join(self.to.ssh()), "-lptR", "--no-implied-dirs", "--modify-window=-1", "--compress", "--compress-choice=zstd", "--compress-level=1", "--timeout=90",
-                               *(["--from0", "--files-from=-"] if names else []), *args], input=b"\0".join(os.fsencode(p[1:]) for p in names), capture_output=True)
+                               *(["--from0", "--files-from=-"] if names else []), *args], input=b"\0".join(os.fsencode(p[1:]) for p in names), capture_output=True, cwd="/")
         errors = done.stderr.decode(errors="replace").strip().splitlines()
         # 24: a file went away meanwhile, as files do while people work. 23 from the end that sends: one that it cannot read.
         if done.returncode not in (0, 24) and not (done.returncode == 23 and errors and all("[sender" in e for e in errors)):
@@ -819,6 +833,9 @@ class Sending:
         here = {p: what for q in shared & now.keys() for p, what in now[q].items()}
         there = self.known(min(j["since"] for j in at_work)) if at_work else {}
         news = {p for p, what in here.items() if there.get(p) != what or within(p, self.asked)}  # (those asked for go when their job ends)
+        for p in list(news):  # and the folders above: a job may have put a file in the place of one
+            while (p := os.path.dirname(p)) in here and p not in news:
+                news.add(p)
         gone = {p: what for q in shared for p, what in (load(self.note(q)) | there).items() if within(p, [q]) and p not in here and not os.path.lexists(p)}
         if (clear := sorted(needs.outputs - shared)) or gone:
             self.to.call("prepare", {"clear": clear, "gone": gone})
@@ -909,7 +926,7 @@ class Sending:
         went, known = {p: what for q in needs.folders | needs.files for p, what in tree(q).items()}, self.known(needs.began)
 
         def is_known(path):
-            """Whether another job took this there, or brought it here: that is no work of this one, and may be gone from here by now."""
+            """Whether this is as another job took it there: that is no work of this one, and may be gone from here by now."""
             return path in known and known[path] != went.get(path) and [*known[path][2:]] == new[path][2:]
 
         def comes_back(path):
