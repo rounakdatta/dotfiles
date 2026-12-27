@@ -381,11 +381,12 @@ def copies():
 
 
 def outcome(id_, stopped):
-    """How a job went, and its files as they are by now. Not those that another one has told of, unless that one was stopped before it took them home."""
-    result, told = json.loads(read(f"{STATE}/results/{id_}")), {}
+    """How a job went, and its files as they are by now. Not those that one which ended before it has told of, unless that one was stopped and has not taken them home."""
+    own, told = f"{STATE}/results/{id_}", {}
+    result, ended = json.loads(read(own)), os.path.getmtime(own)
     for path in glob.glob(f"{STATE}/results/*"):
         with suppress(OSError, ValueError):
-            if os.path.basename(path) not in (id_, *stopped) and os.path.getmtime(path) > result["began"]:
+            if os.path.basename(path) not in stopped and result["began"] < os.path.getmtime(path) < ended:
                 for p, what in json.loads(read(path))["new"].items():
                     told[p] = max(what, told.get(p, what))
     return {**result, "new": {p: now for p in result["new"] if (now := state_of(p)) is not None and [*now] != told.get(p)},
@@ -842,7 +843,7 @@ class Sending:
                 raise OSError("it takes no files") from None
             finally:
                 rsync.terminate()  # when we are being stopped: it takes its half-written file with it
-        errors = [e for e in errors.decode(errors="replace").splitlines() if not e.startswith("rsync error:")]  # (that is only its summary)
+        errors = [e for e in errors.decode(errors="replace").splitlines() if not re.match("rsync error:|file has vanished:|.*Broken pipe", e)]  # (its summary, and how it ended)
         # 24: a file went away meanwhile, as files do while people work. 23 from the end that sends: one that it cannot read.
         if rsync.returncode not in (0, 24) and not (rsync.returncode == 23 and errors and all("[sender" in e for e in errors)):
             raise OSError(errors[0] if errors else f"rsync ended with {rsync.returncode}")
@@ -913,7 +914,8 @@ class Sending:
             for id_, paths in stopped.items():  # what those have done comes with ours: it would have stayed here, too
                 with suppress(OSError):  # (one is still ending)
                     left = ask(id_)
-                    result["new"] = {p: what for p, what in left["new"].items() if p not in self.went or [*self.went[p][2:]] != what[2:]} | result["new"]
+                    news = {p: what for p, what in left["new"].items() if within(p, mine) and (p not in self.went or [*self.went[p][2:]] != what[2:])}
+                    result["new"] = news | result["new"]
                     result["deleted"] += left["deleted"]
                     done += [id_] * all(within(p, mine) for p in paths)
             so_far = f"the command ended with {result['code']}, but not all of its files came back"

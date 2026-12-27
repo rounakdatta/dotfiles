@@ -235,6 +235,15 @@ class Parts(Project):
             self.write(".cache/offload/jobs/b", '{"id": "b", "since": 0}', at=self.home)
             self.assertEqual([j["id"] for j in offload.running("jobs")], ["a"])
 
+    def test_who_tells_of_a_file(self):
+        made, now = self.write("made", ""), time.time()
+        for n, id_ in enumerate("abc", 1):
+            result = self.write(f"{offload.STATE}/results/{id_}", json.dumps({"began": now, "new": {made: offload.state_of(made)}, "deleted": []}), at="/")
+            os.utime(result, (now + n,) * 2)
+        told = lambda *stopped: [id_ for id_ in "abc" if offload.outcome(id_, stopped)["new"]]
+        self.assertEqual(told(), ["a"], "the one that ended first, and no other")
+        self.assertEqual(told("a"), ["a", "b"], "it was stopped, so the next one tells of it, too")
+
     def test_old_copies_go(self):
         hours = {"5 days": 120, "a day": 24, "now": 0.1, "around": 120, "around/one just used": 0.1, "in use": 120, "in use/below": 120, "around a file in use": 120}
         offload.stamp([os.path.dirname(self.write(f"personal/{name}/x", "", at=self.home)) for name in hours] + [film := self.write("personal/film.mp4", "", at=self.home)])
