@@ -173,6 +173,14 @@ class Live(Project):
             p.communicate(timeout=30)
             self.assertEqual(self.off("sleep 3; pgrep -f 'offload-stop-tes[t]' | wc -l"), "0\n", sig)
 
+    def test_running_here(self):
+        p = self.popen("--on", "here", "echo ${OFFLOAD_NAME:-here}; echo x > b.txt; (sleep 300 &); exec sleep 300")
+        time.sleep(3)
+        p.terminate()
+        self.assertEqual(p.communicate(timeout=30)[0], "here\n")
+        self.assertEqual(p.returncode, 143)
+        self.assertEqual(subprocess.run(["pgrep", "-x", "sleep"]).returncode, 1, "something was left running")
+
     def test_git_stays_here(self):
         p = self.popen("npm test && git commit -am x")
         self.assertIn("git", p.communicate(timeout=30)[1])

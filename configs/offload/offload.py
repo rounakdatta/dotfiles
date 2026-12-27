@@ -201,19 +201,22 @@ def end_all(grace=4):
             time.sleep(0.1)
 
 
-def run(command, cwd, env, stdin=None, started=lambda child: None):
+def run(command, cwd, env, started=None):
     """Runs one command to its end and returns (exit code, seconds of CPU). Whatever it leaves running is ended."""
     ctypes.CDLL(None).prctl(36, 1)  # PR_SET_CHILD_SUBREAPER: a daemon it starts becomes our child, so we find it
     argv = ["bash", "-c", command[0]] if len(command) == 1 else command
     try:
-        child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=stdin, start_new_session=True)
+        child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if started else None, start_new_session=bool(started))
     except OSError as e:
         say(f"cannot run {argv[0]}: {e.strerror}")
         return 127, 0
-    started(child)
-    _, status, used = os.wait4(child.pid, 0)
+    try:
+        if started:
+            started(child)
+        _, status, used = os.wait4(child.pid, 0)
+    finally:
+        end_all()
     child.returncode = os.waitstatus_to_exitcode(status)
-    end_all()
     return (child.returncode if child.returncode >= 0 else 128 - child.returncode), round(used.ru_utime + used.ru_stime)
 
 
@@ -285,7 +288,7 @@ def serve(job):
     try:
         with turn({k: job[k] for k in ("id", "command", "folders", "serves")}, gone=lambda: line.poll(0)):
             before, began = snapshot(job["watch"]), time.time()
-            code, cpu = run(job["command"], job["cwd"], {**os.environ, **job["env"], "OFFLOAD": "1"}, subprocess.PIPE, started)
+            code, cpu = run(job["command"], job["cwd"], {**os.environ, **job["env"], "OFFLOAD": "1"}, started)
             took, after = time.time() - began, snapshot(job["watch"])
             result = {"code": code, "seconds": round(took), "cpu": cpu, "changed": [p for p, now in after.items() if before.get(p) != now],
                       "deleted": [p for p in before if p not in after]}
@@ -482,7 +485,7 @@ class Machine:
 
     def ssh(self, *words):
         c = config()
-        options = {"Port": self.port, "User": os.environ.get("USER", "rounak"), "IdentityFile": os.path.expanduser(c["key"]), "IdentitiesOnly": "yes",
+        options = {"Port": self.port, "IdentityFile": os.path.expanduser(c["key"]), "IdentitiesOnly": "yes",
                    "HostKeyAlias": "offload", "UserKnownHostsFile": f"{STATE}/known_hosts", "GlobalKnownHostsFile": "/dev/null",
                    "StrictHostKeyChecking": "yes", "ControlPath": f"{STATE}/%h", "BatchMode": "yes", "ConnectTimeout": "5",
                    "ServerAliveInterval": "10", "ServerAliveCountMax": "6", "LogLevel": "ERROR"}
