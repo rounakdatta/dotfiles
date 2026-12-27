@@ -772,7 +772,8 @@ class Sending:
 
     def rsync(self, *args, names=()):
         """Copies files between here and there, all of its arguments or just those names. Returns what it says, and what it could not read."""
-        done = subprocess.run(["rsync", "-e", shlex.join(self.to.ssh()), "-lptR", "--no-implied-dirs", "--compress", "--compress-choice=zstd", "--compress-level=1", "--timeout=90",
+        # (that window: times are the same to the nanosecond, or two edits within a second pass for one)
+        done = subprocess.run(["rsync", "-e", shlex.join(self.to.ssh()), "-lptR", "--no-implied-dirs", "--modify-window=-1", "--compress", "--compress-choice=zstd", "--compress-level=1", "--timeout=90",
                                *(["--from0", "--files-from=-"] if names else []), *args], input=b"\0".join(os.fsencode(p[1:]) for p in names), capture_output=True)
         errors = done.stderr.decode(errors="replace").strip().splitlines()
         # 24: a file went away meanwhile, as files do while people work. 23 from the end that sends: one that it cannot read.
