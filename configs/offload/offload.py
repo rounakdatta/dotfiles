@@ -16,9 +16,9 @@ answers, or the command needs something that must not leave this one, it runs he
 full it waits its turn.
 
 These never leave: dot-folders of the home, the folders in keepHere (~/.config/offload.json) and other
-copies of the repositories there, and files and variables that look like secrets, unless --with names
-them. What a command replaces or deletes here is kept in ~/.cache/offload/pulled: the last 2 GB, for
-three days.
+copies of the repositories there. Nor, unless --with names them: files that only you may read (chmod
+600), and files and variables that look like secrets. What a command replaces or deletes here is kept
+in ~/.cache/offload/pulled: the last 2 GB, for three days.
 """
 import ctypes, fcntl, fnmatch, glob, hashlib, json, marshal, os, re, select, shlex, shutil, signal, socket, stat, subprocess, sys, termios, threading, time, uuid, zlib
 from contextlib import ExitStack, contextmanager, suppress
@@ -27,6 +27,7 @@ from functools import cache
 HOME = os.path.expanduser("~")
 STATE = f"{HOME}/.cache/offload"
 CONFIG = f"{HOME}/.config/offload.json"
+LOOSE_NOTE = f"{STATE}/last/loose"
 SPARE_MB = 2048  # a job starts only where this much memory is free
 PATIENCE = 1200  # seconds to wait for a turn before giving up
 KEEP_DAYS = 3  # how long the others keep a copy nobody uses, and this one what a command has replaced
@@ -35,11 +36,12 @@ BUSY, LOST = 75, 76  # exit codes of our own: no room in time; the other machine
 
 # Folders a tool can always make again. One that exists only on the other machine stays there.
 REMADE = ("node_modules", ".venv", "venv", "target", "__pycache__", ".next", ".turbo", ".gradle", ".pytest_cache", ".mypy_cache")
-NOT_OURS = ("node_modules", ".venv", "venv", ".git")  # a tool's own files: none of our secrets, whatever they are called
+NOT_OURS = ("node_modules", ".venv", "venv", "site-packages", ".git")  # a tool's own files: none of our secrets, whatever they are called
 SECRET_FILES = (".env", ".env.*", ".env-*", "*.env", ".envrc", ".dev.vars", "*.tfvars", ".npmrc", ".netrc", ".pgpass", ".git-credentials", "*.pem", "*.key", "*.p12",
                 "*.pfx", "*.jks", "*.kdbx", "*.gpg", "id_rsa*", "id_ed25519*", "id_ecdsa*", "credentials.json", "*service-account*.json")
 NOT_SECRET = ("*.example", "*.sample", "*.template", "*.pub")
-LOOSE = re.compile(r"[^.].*\.\w{1,7}")  # how somebody names a file of theirs, and a tool's temporary ones are not called
+# How somebody names a result, and a tool's temporary files are not called. No code, nor anything that an agent reads or a tool looks for in the folders above.
+LOOSE = re.compile(r"(?!CLAUDE|AGENTS|GEMINI|package\.|tsconfig)[^.].*\.(?!(py\w?|so|[cm]?[jt]sx?|\w*sh|toml|ini|cfg)$)\w{1,7}")
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|PRIVATE|SESSION|COOKIE|(^|_)(KEY|AUTH|PASS|PW|PAT)(_|$)|API_?KEY", re.I)
 SECRET_VALUE = re.compile(r"://[^/@\s]*:[^/@\s]+@")  # an address with a password in it
 OWN_NAME = re.compile(r"^(_|PWD|OLDPWD|SHLVL|HOME|USER|PATH|SHELL|TMPDIR|HOSTNAME|(CLAUDE|CODEX|PASEO|AGENTFEST|ANTHROPIC|OPENAI|SSH|GPG|MCP|NIX|HOMEBREW|OFFLOAD).*|.*_(SERVICE|PORT)(_.*)?)$")
@@ -244,9 +246,9 @@ def run(command, cwd, env, started=None):
 
 
 def state(st):
-    """What is different about a file once somebody has written to it: the larger one is the later. Its last two, size and time, go with it to another machine. A folder has none."""
+    """What is different about a file once somebody has written to it: the larger one is the later. Its last three, size, time and mode, go with it to another machine. A folder has none."""
     if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
-        return st.st_ctime_ns, st.st_ino, st.st_size, st.st_mtime_ns
+        return st.st_ctime_ns, st.st_ino, st.st_size, st.st_mtime_ns, st.st_mode
     return () if stat.S_ISDIR(st.st_mode) else None
 
 
@@ -382,11 +384,19 @@ def serve(job):
     os._exit(0)  # (the feeding thread still waits on stdin)
 
 
+def copies():
+    """What others have sent here -> the mark that tells when it was last in use."""
+    found = {}
+    for mark in glob.glob(f"{STATE}/copies/*"):
+        with suppress(ValueError):  # half written, when the disk was full
+            found[json.loads(read(mark))] = mark
+    return found
+
+
 def stamp(paths, new=True):
     """Notes that these are in use just now, and with them every older copy that they are in, or around."""
     with lock("copies"):
-        for mark in glob.glob(f"{STATE}/copies/*"):
-            copy = json.loads(read(mark))
+        for copy, mark in copies().items():
             if any(overlap(copy, p) for p in paths):
                 os.utime(mark)
         for path in paths if new else ():
@@ -397,7 +407,7 @@ def tidy():
     """Drops the copies nobody has used for some days, or for an hour while the disk is short. Not one that is in, or around, something in use."""
     old = []
     with lock("copies"):
-        marks = {json.loads(read(m)): m for m in glob.glob(f"{STATE}/copies/*")}
+        marks = copies()
         busy = [p for j in running("jobs") + running("waiting") for p in j["paths"]] + [p for p, m in marks.items() if not older(m, 3600)]
         for path, mark in marks.items():
             if older(mark, 3600 if shutil.disk_usage(HOME).free < 20 << 30 else KEEP_DAYS * 86400) and not any(overlap(path, p) for p in busy):
@@ -481,10 +491,16 @@ def owners(git):
     return set()
 
 
+@cache
+def kept_owners():
+    """Whose repositories are in the folders that stay here. And those folders themselves, for what was cloned from one."""
+    folders = [os.path.expanduser(f) for f in config()["keepHere"]]
+    return {os.path.basename(f).lower() for f in folders}.union(*(owners(git) for f in folders for depth in ("*", "*/*") for git in glob.glob(f"{f}/{depth}/.git")))
+
+
 def stays_here(git):
     """Whether a repository must not leave: it is in a folder that stays, or belongs to somebody whose repositories are kept in one."""
-    kept_there = (g for f in config()["keepHere"] for depth in ("*", "*/*") for g in glob.glob(f"{os.path.expanduser(f)}/{depth}/.git"))
-    return not may_go(git) or any(owners(git) & owners(g) for g in kept_there)
+    return not may_go(git) or bool(owners(git) & kept_owners())
 
 
 @cache
@@ -501,12 +517,12 @@ def looks_secret(name):
     return bool(IS_SECRET.match(name)) and not IS_NOT.match(name)
 
 
-def is_secret(path):
-    """By its name, or by that of a folder it is in."""
+def is_secret(path, what=None):
+    """By its name, or by that of a folder it is in. Or by its state: only its owner may read it, and somebody has seen to that."""
     for name in path.split("/"):
         if name in NOT_OURS or looks_secret(name):
             return name not in NOT_OURS
-    return False
+    return bool(what) and not what[4] & 0o077
 
 
 class Needs:
@@ -560,11 +576,11 @@ class Needs:
         if path in self.seen:
             return
         self.seen.add(path)
-        if self.has(path):
-            self.leads_on(path)
-        elif not may_go(path):
-            if within(path, [HOME]) and os.path.lexists(path) and not within(path, IN_THE_IMAGE):
+        if not may_go(path):
+            if (within(path, [HOME]) or path.startswith("/tmp/claude-") and not is_broad(path)) and os.path.lexists(path) and not within(path, IN_THE_IMAGE):
                 self.private.add(path)
+        elif self.has(path):
+            self.leads_on(path)
         elif (packages := re.match(r"(.*?/node_modules)(/|$)", path)) and os.path.isdir(packages[1]):
             self.add(packages[1])
         elif (whole := project(path)) and (os.path.lexists(f"{whole}/.git") or weigh(whole, LARGE) < LARGE):
@@ -743,10 +759,10 @@ def weigh(folder, enough=TOO_BIG):
 
 
 def secrets_in(folder):
-    """The files that look like secrets -> whether git keeps them: then they are in its history, which goes along anyway."""
-    found = [path for path in tree(folder) if is_secret(path) and not is_secret(os.path.dirname(path))]
-    known = found and subprocess.run(["git", "--literal-pathspecs", "-C", folder, "ls-files", "-z", "--", *found], capture_output=True, text=True).stdout.split("\0")
-    return {path: os.path.relpath(path, folder) in known for path in found}
+    """The files that are private or look like secrets -> whether git keeps them: then they are in its history, which goes along anyway."""
+    found = [path for path, what in tree(folder).items() if what and is_secret(path, what)]
+    known = {os.path.join(folder, name) for name in found and subprocess.run(["git", "-C", folder, "ls-files", "-z"], capture_output=True, text=True).stdout.split("\0")}
+    return {path: path in known for path in found}
 
 
 def save(note, states, older={}):
@@ -766,7 +782,7 @@ def exactly(path):
     return re.sub(r"([*?\[\\])", r"\\\1", path) if re.search(r"[*?\[]", path) else path
 
 
-def acceptable(files, roots, loose):
+def acceptable(files, roots, loose, came):
     """Tells where we write what the other machine says: in what we sent, not by way of a link, never in .git. It runs other people's code, so it might say anything."""
     @cache
     def is_sent(folder):
@@ -778,8 +794,9 @@ def acceptable(files, roots, loose):
         return path in roots and not (path in files and os.path.isdir(path))
 
     def is_loose(path):
+        """New here, or still as it once came from there: what this machine has made is not theirs to replace."""
         folder, name = os.path.split(path)
-        return folder in loose and LOOSE.fullmatch(name) and may_go(path) and (folder == "/tmp" or not os.path.lexists(path))
+        return folder in loose and LOOSE.fullmatch(name) and may_go(path) and state_of(path) in (None, came.get(path, (0, None))[1])
 
     return lambda p: os.path.normpath(p) == p and "\0" not in p and ".git" not in p.split("/") and bool(is_root(p) or is_sent(os.path.dirname(p)) or is_loose(p))
 
@@ -789,14 +806,16 @@ class Sending:
 
     def __init__(self, id_, machine, command, cwd, needs, ports=()):
         self.id, self.to, self.command, self.cwd, self.needs, self.ports = id_, machine, command, cwd, needs, ports
+        self.mark = f"{STATE}/unfinished/{machine.host}-{id_}"  # there from when it is sent until its files are back
         self.env, self.stay = carried_env(needs.variables)
-        secrets = {p: False for p in needs.files if is_secret(p)}
+        secrets = {p: False for p in needs.files if is_secret(p, state_of(p))}
         for folder in needs.folders:
             secrets.update(secrets_in(folder))
         self.loose = sorted({"/tmp", cwd, *map(os.path.dirname, needs.outputs)})  # new files directly in these come back too
-        self.asked = [p for p in needs.asked if is_secret(p)]
+        self.asked = [p for p in needs.asked if is_secret(p, state_of(p))]
+        parts = [p for p in needs.asked if project(p) != p]  # who names a part of a project wants what is private in it, too
         self.tracked = [p for p, tracked in secrets.items() if tracked]
-        self.hidden = {p for p in secrets if p not in self.asked + self.tracked}
+        self.hidden = {p for p, tracked in secrets.items() if not tracked and not within(p, self.asked) and (is_secret(p) or not within(p, parts))}
 
     def announce(self):
         """What goes for the first time may take a moment, and what does not go may be missed."""
@@ -806,32 +825,53 @@ class Sending:
         if (size := sum(new.values())) > 50 << 20:
             say(f"first time on {self.to.name}: sending {size >> 20} MB")
         if stay := [os.path.relpath(p, self.cwd) for p in sorted(self.hidden)] + self.stay:
-            say(f"stayed here, they look like secrets: {some(stay)} (--with NAME sends one)")
+            say(f"stayed here, private or secret by the look of it: {some(stay)} (--with NAME sends one)")
         if not self.needs.folders | self.needs.files:
             say("nothing from here went along: name what it needs, or cd to it in the command")
         if input_waits() and not self.reads_input():
             say("its input stayed here: name it with - (as in 'cat - | …'), or give a script as offload - <<'END'")
 
-    def rsync(self, *args, names=()):
-        """Copies files between here and there, all of its arguments or just those names. Returns what it says, and what it could not read."""
+    def rsync(self, *args, names=(), rules=()):
+        """Copies files between here and there: all of its arguments but for these rules, or just those names. Returns what it says, and what it could not read."""
         # (that window: times are the same to the nanosecond, or two edits within a second pass for one)
-        done = subprocess.run(["rsync", "-e", shlex.join(self.to.ssh()), "-lptR", "--no-implied-dirs", "--modify-window=-1", "--compress", "--compress-choice=zstd", "--compress-level=1", "--timeout=90",
-                               *(["--from0", "--files-from=-"] if names else []), *args], input=b"\0".join(os.fsencode(p[1:]) for p in names), capture_output=True, cwd="/")
-        errors = [e for e in done.stderr.decode(errors="replace").splitlines() if not e.startswith("rsync error:")]  # (that is only its summary)
+        command = ["rsync", "-e", shlex.join(self.to.ssh()), "-lptR", "--no-implied-dirs", "--modify-window=-1", "--compress", "--compress-choice=zstd", "--compress-level=1", "--timeout=90",
+                   "--from0", "--files-from=-" if names else "--filter=merge -", *args]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/") as rsync:
+            try:
+                said, errors = rsync.communicate(b"\0".join(map(os.fsencode, [p[1:] for p in names] or rules)), timeout=1800)
+            except subprocess.TimeoutExpired:
+                raise OSError("it takes no files") from None
+            finally:
+                rsync.terminate()  # when we are being stopped: it takes its half-written file with it
+        errors = [e for e in errors.decode(errors="replace").splitlines() if not e.startswith("rsync error:")]  # (that is only its summary)
         # 24: a file went away meanwhile, as files do while people work. 23 from the end that sends: one that it cannot read.
-        if done.returncode not in (0, 24) and not (done.returncode == 23 and errors and all("[sender" in e for e in errors)):
-            raise OSError(errors[0] if errors else f"rsync ended with {done.returncode}")
-        return done.stdout.decode(errors="replace"), [e for e in errors if "[sender" in e]
+        if rsync.returncode not in (0, 24) and not (rsync.returncode == 23 and errors and all("[sender" in e for e in errors)):
+            raise OSError(errors[0] if errors else f"rsync ended with {rsync.returncode}")
+        return said.decode(errors="replace"), [e for e in errors if "[sender" in e]
 
     def remember(self, came):
         """Takes a note of what a job has made: for the jobs that run beside us, and for the next ones in these folders."""
         save(self.to.note(self.id), came)
+        if loose := {p: what for p, what in came.items() if not within(p, self.needs.all())}:
+            with lock("loose"):
+                save(LOOSE_NOTE, loose, load(LOOSE_NOTE))
         for root in self.needs.all():
             if below := {p: what for p, what in came.items() if within(p, [root])}:
                 save(note := self.to.note(root), below, load(note))
 
+    def settle(self):
+        """Takes a note of what jobs that were stopped have left there: it never came back, so it has to give way."""
+        living = {j["id"] for j in running("sent")}
+        for mark in glob.glob(f"{STATE}/unfinished/{self.to.host}-*"):
+            if (id_ := mark.rsplit("-", 1)[1]) not in living:
+                with suppress(OSError):  # (it may have ended without a word)
+                    left = self.insist(lambda: json.loads(self.to.call("result", id_)))
+                    save(self.to.note(id_), {p: (0, 0, *what[2:]) for p, what in left["new"].items() if what} | dict.fromkeys(left["deleted"]))
+                remove(mark)
+
     def push(self, others):
         """Makes the copies there the same as here. Where another job of ours is at work, only what somebody has changed here since then goes there: the rest is its business."""
+        self.settle()
         needs, mine = self.needs, self.needs.all()
         beside = {j["id"]: [q for q in j["paths"] if any(overlap(p, q) for p in mine)] for j in others}
         at_work = [j for j in running("sent") if beside.get(j["id"])]
@@ -847,17 +887,19 @@ class Sending:
         gone = {p: what for p, what in (before | there).items() if within(p, shared) and p not in here and not os.path.lexists(p)}
         if (clear := sorted(needs.outputs - shared)) or gone:
             self.to.call("prepare", {"clear": clear, "gone": gone})
-        rules = [f"+ {exactly(p)}" for p in self.asked + self.tracked] + [f"+ {name}/**" for name in NOT_OURS] + [f"+ {p}" for p in NOT_SECRET]
-        rules = [f"--filter={r}" for r in rules + [f"H {p}" for p in SECRET_FILES] + [f"P {name}/" for name in REMADE]]
         said, to = "", f"{self.to.address}:/"
         if alone := sorted(now.keys() - shared):
             # (the whole list at once: folder by folder, 20,000 files took 5.6 s instead of 1.6 s over a line of 200 ms)
-            said += self.rsync("-r", "--no-inc-recursive", "--delete-before", "--stats", *rules, *alone, to)[0]
+            goes = [*map(exactly, self.asked + self.tracked), *(f"{name}/**" for name in NOT_OURS), *NOT_SECRET]
+            stays = [*(exactly(p) for p in self.hidden if not is_secret(p)), *SECRET_FILES]  # (by their names, too: one may have come since we looked)
+            rules = [f"+ {p}" for p in goes] + [f"H {p}" for p in stays] + [f"P {name}/" for name in REMADE]
+            said += self.rsync("-r", "--no-inc-recursive", "--delete-before", "--stats", *alone, to, rules=rules)[0]
         if news:
-            said += self.rsync("--force", "--stats", *rules, "/", to, names=sorted(news))[0]
+            said += self.rsync("--force", "--stats", "/", to, names=sorted(news))[0]
         for path, what in now.items():
             save(self.to.note(path), what)
         warmth(needs.folders, self.to.host)
+        write(self.mark, "")
         return sum(int(n.replace(",", "")) for n in re.findall(r"Total bytes sent: ([\d,]+)", said))
 
     def finish(self, sent):
@@ -867,6 +909,7 @@ class Sending:
             result = self.insist(lambda: json.loads(self.to.call("result", self.id)))
             so_far = f"the command ended with {result['code']}, but not all of its files came back"
             came, removed = self.pull(result)
+            remove(self.mark)
         except OSError as e:
             say(f"lost {self.to.name} on the way: {so_far}. Run it again ({e})")
             return LOST
@@ -931,7 +974,7 @@ class Sending:
 
         def is_known(path):
             """Whether this is as another job took it there: that is no work of this one, and may be gone from here by now."""
-            return path in known and known[path] != went.get(path) and [*known[path][2:]] == new[path][2:]
+            return known.get(path) is not None and known[path] != went.get(path) and [*known[path][2:]] == new[path][2:]
 
         def comes_back(path):
             for made in re.finditer(rf"/({'|'.join(map(re.escape, REMADE))})(?=/|$)", path):
@@ -940,25 +983,33 @@ class Sending:
             return True
 
         def is_ours(path):
-            """Changed here since we began, and not by a job. Or a secret we did not send: a file of that name there is another one."""
+            """Changed here since we began, and not by a job. Or it stayed here: a file of that name there is another one."""
+            if new.get(path) and os.path.isdir(path) and not os.path.islink(path):  # a folder in the place of their file, with something of ours in it
+                return any(is_ours(p) for p, what in snapshot([path]).items() if what)
             with suppress(OSError):
                 st = os.lstat(path)
-                return (is_secret(path) and path not in self.tracked) or (st.st_ctime > needs.began and state(st) not in ((), known.get(path, ())))
+                return path in self.hidden or (st.st_ctime > needs.began and state(st) not in ((), known.get(path, ())))
 
         def make_way(path):
             os.makedirs(os.path.dirname(aside + path), exist_ok=True)
             shutil.move(path, aside + path)
 
-        made = [p for p in new if not is_known(p) and comes_back(p)]
-        accepted = acceptable({p for p in new if new[p]}, needs.all(), self.loose)
-        folders, files = ({p for p in made if bool(new[p]) == is_file and accepted(p)} for is_file in (False, True))
-        deleted = {p for p in result["deleted"] if comes_back(p) and accepted(p)}
-        ours = set(filter(is_ours, folders | files | deleted))
-        for path in sorted(folders - ours):
-            if os.path.lexists(path) and (os.path.islink(path) or not os.path.isdir(path)):
-                make_way(path)
-            with suppress(OSError):  # something of ours is where a folder above it should be
-                os.makedirs(path, exist_ok=True)
+        made = sorted(p for p in new if not is_known(p) and comes_back(p))
+        accepted = acceptable({p for p in new if new[p]}, needs.all(), self.loose, load(LOOSE_NOTE))
+        folders, ours = set(), set()
+        for path in made:  # the folders first, from the top: one may take the place of a link, and only then is there a way into it
+            if not new[path] and accepted(path):
+                if is_ours(path):
+                    ours.add(path)
+                    continue
+                if os.path.lexists(path) and (os.path.islink(path) or not os.path.isdir(path)):
+                    make_way(path)
+                with suppress(OSError):  # something of ours is where a folder above it should be
+                    os.makedirs(path, exist_ok=True)
+                folders.add(path)
+        files = {p for p in made if new[p] and accepted(p)}
+        deleted = {p for p in result["deleted"] if comes_back(p) and within(p, needs.all()) and accepted(p)}
+        ours |= set(filter(is_ours, files | deleted))
         for path in files - ours:
             if os.path.isdir(path) and not os.path.islink(path):
                 make_way(path)
@@ -999,7 +1050,7 @@ def forget(newest):
                 total += weigh(folder)
                 if total > 2 << 30 or older(folder, keep):
                     remove(folder)
-        for note in glob.glob(f"{STATE}/last/*"):
+        for note in glob.glob(f"{STATE}/last/*") + glob.glob(f"{STATE}/unfinished/*"):
             if older(note, keep):
                 remove(note)
 
