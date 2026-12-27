@@ -50,8 +50,10 @@ in
     home.packages = [ offload pkgs.rsync ];
     xdg.configFile."offload.json".text = builtins.toJSON { inherit (cfg) workers hostKey keepHere; };
 
-    # What agents are told. Claude Code loads it into every session, and hears
-    # from the hint (configs/claude) when a command should have gone elsewhere.
+    # What agents are told: Claude Code and Codex load these into every session.
+    # Claude Code also hears from the hint (configs/claude) when a command should
+    # have gone elsewhere.
     home.file.".claude/rules/offload.md".source = ./rule.md;
+    home.file.".codex/AGENTS.md".text = builtins.readFile ./rule.md;
   };
 }
