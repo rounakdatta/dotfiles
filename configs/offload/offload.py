@@ -18,7 +18,7 @@ full it waits its turn.
 These never leave: dot-folders of the home, the folders in keepHere (~/.config/offload.json), and
 files and variables that look like secrets, unless --with names them.
 """
-import ctypes, fcntl, fnmatch, hashlib, json, os, re, select, shlex, shutil, signal, socket, stat, subprocess, sys, termios, threading, time, uuid
+import ctypes, fcntl, fnmatch, glob, hashlib, json, os, re, select, shlex, shutil, signal, socket, stat, subprocess, sys, termios, threading, time, uuid
 from contextlib import ExitStack, contextmanager, suppress
 from functools import cache
 from urllib.parse import quote, unquote
@@ -29,7 +29,7 @@ CONFIG = f"{HOME}/.config/offload.json"
 SPARE_MB = 2048  # a job starts only where this much memory is free
 PATIENCE = 1200  # seconds to wait for a turn before giving up
 KEEP_DAYS = 3  # how long a machine keeps a copy nobody uses
-TOO_BIG = 3 << 30
+TOO_BIG, LARGE = 3 << 30, 300 << 20  # bytes: more never goes; more goes only as far as the command names it
 BUSY, LOST = 75, 76  # exit codes of our own: no room in time; the other machine, or whoever asked, went away
 
 # Folders a tool can always make again. One that exists only on the other machine stays there.
@@ -101,7 +101,7 @@ def calm(v, here=False):
 def has_room(v, here=False):
     """Whether one more job fits. The first needs only memory, or nothing would run where others keep the CPU busy."""
     jobs = [j for j in v["jobs"] if not j["serves"] or time.time() - j["since"] < 60]  # (a server is mostly idle once it is up)
-    if v["memory"] < SPARE_MB or any(time.time() - j["since"] < 5 for j in jobs):
+    if v["memory"] < SPARE_MB or any(time.time() - j["since"] < 3 for j in jobs):
         return False  # (a job that has only just started does not show in the figures yet)
     return not jobs or (calm(v, here) and len(jobs) < v["cores"])
 
@@ -304,17 +304,15 @@ def serve(job):
 
 def tidy():
     """Drops the copies nobody has used for a while, and the oldest first while the disk is short."""
-    in_use = {f for j in running("jobs") for f in j["folders"]}
-    stamps = sorted((os.stat(s).st_mtime, s) for s in (f"{STATE}/copies/{n}" for n in os.listdir(f"{STATE}/copies")))
-    for used, stamp in stamps:
-        folder = unquote(os.path.basename(stamp))
-        if folder not in in_use and (time.time() - used > KEEP_DAYS * 86400 or shutil.disk_usage(HOME).free < 20 << 30):
+    in_use = {f for j in running("jobs") + running("waiting") for f in j["folders"]}
+    for stamp in sorted(glob.glob(f"{STATE}/copies/*"), key=os.path.getmtime):
+        folder, idle = unquote(os.path.basename(stamp)), time.time() - os.path.getmtime(stamp)
+        if folder not in in_use and (idle > KEEP_DAYS * 86400 or shutil.disk_usage(HOME).free < 20 << 30):
             shutil.rmtree(folder, ignore_errors=True)
             os.unlink(stamp)
-    for name in os.listdir(f"{STATE}/results"):
-        with suppress(OSError):
-            if time.time() - os.stat(f"{STATE}/results/{name}").st_mtime > 86400:
-                os.unlink(f"{STATE}/results/{name}")
+    for result in glob.glob(f"{STATE}/results/*"):  # (of those who went away before they read it)
+        if time.time() - os.path.getmtime(result) > 86400:
+            os.unlink(result)
 
 
 # -- what a command needs -----------------------------------------------------------------------
@@ -343,12 +341,15 @@ def is_broad(path):
     return path in ("/", "/tmp", HOME) or (os.path.dirname(path) == HOME and path[len(HOME) + 1] != "." and not within(path, map(os.path.expanduser, config()["keepHere"])))
 
 
-def repository(path):
-    """The git repository a path is in, or None."""
-    while path not in ("/", HOME):
-        if os.path.lexists(f"{path}/.git"):
-            return path
-        path = os.path.dirname(path)
+def project(path):
+    """The folder a path makes sense in: its git repository, else its top folder in /tmp or in a folder of projects. None for a lone file."""
+    at = path
+    while at not in ("/", HOME):
+        if os.path.lexists(f"{at}/.git"):
+            return at
+        at = os.path.dirname(at)
+    top = re.match(rf"(/tmp|{re.escape(HOME)}/\.cache/scratch|{re.escape(HOME)}/[^./][^/]*)/[^/]+", path)
+    return top[0] if top and os.path.isdir(top[0]) else None
 
 
 def is_secret(name):
@@ -374,7 +375,7 @@ class Needs:
         text = " ".join(command)
         if not is_broad(cwd):
             self.private |= set() if may_go(cwd) else {cwd}
-            self.folder(repository(cwd) or cwd)
+            self.folder(project(cwd) or cwd)
         else:
             for word in re.split(r"[\s'\"=;|&()<>]+", text):
                 if word and os.path.lexists(path := os.path.normpath(os.path.join(cwd, word))):
@@ -431,14 +432,14 @@ class Needs:
             yield os.path.normpath(path).rstrip(".")
 
     def named(self, path):
-        """A path in the command, or in a script it runs: with its repository, its package, or by itself."""
+        """A path in the command, or in a script it runs: with its project, its package, or by itself."""
         if self.has(path) or not may_go(path):
             return
         if package := re.match(r"(.*?/node_modules)/((?:@[^/]+/)?[^/]+)", path):
             if os.path.isdir(package[0]):
                 return self.package(package[1], package[2])
-        if repo := repository(path):
-            return self.folder(repo)
+        if (whole := project(path)) and (os.path.exists(f"{whole}/.git") or weigh(whole, LARGE)[0] < LARGE):
+            return self.folder(whole)
         if os.path.isdir(path):
             self.folder(path)
         elif os.path.isfile(path):
@@ -550,10 +551,10 @@ def choose(found, folders, only=None):
 # -- sending a job, and bringing back what it changed ---------------------------------------------
 
 
-def weigh(folder):
-    """Bytes in a folder that is about to go for the first time, and the secrets in it that will not."""
-    total, kept, look = 0, [], [folder]
-    while look:
+def weigh(folder, enough=TOO_BIG):
+    """Bytes in a folder, and the secrets in it, which do not go along. Stops counting when it is enough."""
+    total, secrets, look = 0, [], [folder]
+    while look and total < enough:
         with suppress(OSError), os.scandir(look.pop()) as entries:
             for e in entries:
                 if e.is_dir(follow_symlinks=False):
@@ -561,10 +562,8 @@ def weigh(folder):
                 elif e.is_file(follow_symlinks=False):
                     total += e.stat().st_size
                     if is_secret(e.name) and "/node_modules/" not in e.path:
-                        kept.append(e.path)
-        if total > TOO_BIG:
-            sys.exit(f"offload: {folder} is over {TOO_BIG >> 30} GB. Run it from a smaller folder and name what it needs with --with, or run it here: --on here")
-    return total, kept
+                        secrets.append(e.path)
+    return total, secrets
 
 
 class Sending:
@@ -593,10 +592,12 @@ class Sending:
 
     def announce(self):
         """What goes for the first time may take a moment, and what does not go may be missed."""
-        new = [weigh(f) for f in self.needs.folders if warmth().get(f) != self.to.name]
-        if (size := sum(size for size, _ in new)) > 50 << 20:
+        new = [(f, *weigh(f)) for f in self.needs.folders if warmth().get(f) != self.to.name]
+        if big := [f for f, size, _ in new if size >= TOO_BIG]:
+            sys.exit(f"offload: over {TOO_BIG >> 30} GB: {some(big)}. Work in a smaller folder and name what else it needs with --with, or run it here: --on here")
+        if (size := sum(size for _, size, _ in new)) > 50 << 20:
             say(f"first time on {self.to.name}: sending {size >> 20} MB")
-        if stay := [os.path.relpath(p, self.cwd) for _, secrets in new for p in secrets if p not in self.needs.asked] + self.stay:
+        if stay := [os.path.relpath(p, self.cwd) for _, _, secrets in new for p in secrets if p not in self.needs.asked] + self.stay:
             say(f"stayed here, they look like secrets: {some(stay)} (--with NAME sends one)")
         if input_waits() and not self.reads_input():
             say("its input stayed here: name it with - (as in 'cat - | …'), or give a script as offload - <<'END'")

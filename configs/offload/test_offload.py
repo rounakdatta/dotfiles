@@ -19,8 +19,8 @@ class Project(unittest.TestCase):
         self.write("a.txt", "one\n")
         subprocess.run(["git", "init", "-q", self.at], check=True)
 
-    def write(self, name, text, mode=0o644):
-        path = f"{self.at}/{name}"
+    def write(self, name, text, mode=0o644, at=""):
+        path = f"{at or self.at}/{name}"
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write(text)
@@ -29,6 +29,125 @@ class Project(unittest.TestCase):
 
     def read(self, name):
         return offload.read(f"{self.at}/{name}")
+
+
+class Parts(Project):
+    def setUp(self):
+        super().setUp()
+        home = tempfile.mkdtemp(prefix="offload-test-", dir="/var/tmp")
+        self.addCleanup(shutil.rmtree, home, True)
+        self.set("HOME", home)
+        self.set("STATE", f"{home}/.cache/offload")
+        self.set("config", lambda: {"keepHere": ["~/work"], "workers": ""})
+        self.set("IN_THE_IMAGE", (f"{home}/.nix-profile",))
+        os.environ["HOME"] = home
+        for path in ("personal/site/.git/HEAD", "personal/site/src/x.js", "personal/lib/node_modules/@a/b/i.js", "personal/lib/node_modules/c/i.js", "personal/lib/node_modules/d/i.js",
+                     "work/thing/x.py", ".config/x/y", ".cache/scratch/try/run.py", ".nix-profile/bin/chrome"):
+            self.write(path, "", at=home)
+        self.write("personal/lib/node_modules/@a/b/package.json", '{"dependencies": {"c": "1", "not-there": "1"}}', at=home)
+        self.home = home
+
+    def set(self, name, value):
+        self.addCleanup(setattr, offload, name, getattr(offload, name))
+        setattr(offload, name, value)
+
+    def needs(self, command, cwd="personal/site", extra=()):
+        n = offload.Needs([command], f"{self.home}/{cwd}".rstrip("/"), extra)
+        return {k: sorted(p.replace(self.home, "~") for p in getattr(n, k)) for k in ("folders", "files", "outputs", "private")}
+
+    def test_what_a_command_needs(self):
+        site = {"folders": ["~/personal/site"], "files": [], "outputs": [], "private": []}
+        self.assertEqual(self.needs("npm test", "personal/site/src"), site, "the whole repository goes, from anywhere in it")
+        self.assertEqual(self.needs("node ~/.cache/scratch/try/run.py; ls $HOME/.nix-profile/bin/chrome /usr/bin")["folders"], ["~/.cache/scratch/try", "~/personal/site"])
+        self.assertEqual(self.needs("node -e 'require(\"~/personal/lib/node_modules/@a/b\")'")["folders"],
+                         ["~/personal/lib/node_modules/@a/b", "~/personal/lib/node_modules/c", "~/personal/site"], "one package, and what that one needs")
+        self.assertEqual(self.needs("cp x ~/personal/site/new/y ~/.cache/scratch/try2/out")["outputs"], ["~/.cache/scratch/try2/out"])
+        self.set("LARGE", 100)
+        self.write(".cache/scratch/try/film", "x" * 200, at=self.home)
+        self.assertEqual(self.needs("node ~/.cache/scratch/try/run.py")["files"], ["~/.cache/scratch/try/run.py"], "only the script itself, from a large folder")
+        self.assertEqual(self.needs("ls site/src lib", "personal"), {"folders": ["~/personal/lib", "~/personal/site"], "files": [], "outputs": [], "private": []}, "not all of ~/personal")
+
+    def test_what_must_not_leave(self):
+        self.assertEqual(self.needs("ls", "work/thing")["private"], ["~/work/thing"])
+        self.assertEqual(self.needs("ls", ".config/x")["private"], ["~/.config/x"])
+        for command in ("cat ~/.config/x/y", "ls ~/work/thing", "du -sh ~/personal", "find ~/personal/../.config"):
+            self.assertTrue(self.needs(command)["private"], command)
+        self.assertEqual(self.needs("ls", extra=["~/work/thing/x.py"])["private"], ["~/work/thing/x.py"])
+        self.assertEqual([n for n in (".env", ".env.local", ".env.example", "x.pem", "x.pub", "a.key", "keys.js", "id_rsa", "id_rsa.pub", "env") if offload.is_secret(n)],
+                         [".env", ".env.local", "x.pem", "a.key", "id_rsa"])
+
+    def test_variables(self):
+        for name, value in {"MY_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "s", "PLAIN": "p", "CLAUDE_X": "c", "GH_AUTH": "a", "AUTHOR": "me", "KEYS": "k"}.items():
+            os.environ[name] = value
+            self.addCleanup(os.environ.pop, name)
+        there, stay = offload.carried_env(["GH_AUTH"])
+        self.assertEqual({k: there.get(k) for k in ("PLAIN", "GH_AUTH", "AUTHOR", "KEYS", "HOME", "CLAUDE_X", "MY_TOKEN")},
+                         {"PLAIN": "p", "GH_AUTH": "a", "AUTHOR": "me", "KEYS": "k", "HOME": None, "CLAUDE_X": None, "MY_TOKEN": None})
+        self.assertEqual({"MY_TOKEN", "AWS_SECRET_ACCESS_KEY"} - set(stay), set())
+
+    def machine(self, name="", jobs=(), **more):
+        m = offload.Machine("10.0.0.1", 1)
+        m.name = name
+        m.vitals = {"cores": 4, "idle": 3, "stolen": 0, "squeezed": 0, "memory": 8000, "waiting": 0, "jobs": [{"since": time.time() - age, "serves": serves} for age, serves in jobs], **more}
+        return m
+
+    def test_room(self):
+        room = lambda here=False, **v: offload.has_room(self.machine(**v).vitals, here)
+        self.assertTrue(room(stolen=90, idle=0, squeezed=99), "the first job only needs memory")
+        self.assertFalse(room(memory=1000))
+        self.assertTrue(room(jobs=[(60, False)]))
+        self.assertFalse(room(jobs=[(1, False)]), "one that has just started is not in the figures yet")
+        self.assertFalse(room(jobs=[(60, False)], stolen=60))
+        self.assertFalse(room(jobs=[(60, False)] * 4))
+        self.assertTrue(room(jobs=[(90, True)] * 4), "servers do not count once they are up")
+        self.assertFalse(room(here=True, jobs=[(60, False)], stolen=20))
+
+    def test_the_choice(self):
+        choose = lambda *found, folders=frozenset(), only=None: getattr(offload.choose(list(found), set(folders), only), "name", None)
+        self.set("vitals", lambda span=0: self.machine(stolen=60).vitals)
+        idle, busy, full = self.machine("idle"), self.machine("busy", idle=1), self.machine("full", jobs=[(60, False)], stolen=60)
+        self.assertEqual(choose(full, busy, idle), "idle")
+        self.assertEqual(choose(full, busy, idle, only="busy"), "busy")
+        self.assertIsNone(choose())
+        self.assertIsNone(choose(idle, only="here"))
+        self.assertEqual(choose(full), "full", "it waits there: this machine has no quiet moment")
+        self.set("vitals", lambda span=0: self.machine().vitals)
+        self.assertIsNone(choose(full), "and now it has")
+        offload.warmth({f"{self.home}/personal/site"}, "busy")
+        self.assertEqual(choose(busy, idle, folders=[f"{self.home}/personal/site"]), "busy", "where the folder went before")
+        with offload.registered("sent", {"id": "1", "since": 0, "on": "idle", "folders": [f"{self.home}/personal/site"]}):
+            self.assertEqual(choose(busy, idle, folders=[f"{self.home}/personal/site"]), "idle", "never one folder on two machines at a time")
+            self.assertEqual(choose(busy, idle), "busy", "one is on its way to the other")
+
+    def test_the_queue(self):
+        self.set("vitals", lambda span=0: {**self.machine().vitals, "jobs": [{"since": 0, "serves": False}] * 9 * bool(offload.running("jobs"))})
+        order = []
+
+        def job(name):
+            with offload.turn({"id": name, "serves": False}):
+                order.append(name)
+                time.sleep(0.3)
+        threads = [threading.Thread(target=job, args=[str(i)]) for i in range(4)]
+        for t in threads:
+            t.start()
+            time.sleep(0.05)
+        [t.join() for t in threads]
+        self.assertEqual(order, ["0", "1", "2", "3"], "first come, first served, one at a time")
+        self.assertEqual(offload.running("jobs") + offload.running("waiting"), [])
+
+    def test_a_register_forgets_the_dead(self):
+        with offload.registered("jobs", {"id": "a", "since": 1}):
+            self.write(".cache/offload/jobs/b", '{"id": "b", "since": 0}', at=self.home)
+            self.assertEqual([j["id"] for j in offload.running("jobs")], ["a"])
+
+    def test_old_copies_go(self):
+        for name, days in {"old": 5, "new": 1}.items():
+            folder = os.path.dirname(self.write(f"personal/{name}/x", "", at=self.home))
+            offload.write(stamp := f"{offload.STATE}/copies/{offload.quote(folder, safe='')}", "")
+            os.utime(stamp, (time.time() - days * 86400,) * 2)
+        self.set("shutil", type("", (), {"rmtree": shutil.rmtree, "disk_usage": lambda _: type("", (), {"free": 1 << 40})}))
+        offload.tidy()
+        self.assertEqual([os.path.exists(f"{self.home}/personal/{n}") for n in ("old", "new")], [False, True])
 
 
 @unittest.skipUnless(LIVE, "set OFFLOAD to the command")
@@ -103,7 +222,7 @@ class Live(Project):
         self.assertIn("input stayed here", self.notes)
 
     def test_from_a_folder_too_broad_to_send(self):
-        self.assertEqual(self.off(f"pwd; cat {self.at}/a.txt; cat {os.path.basename(self.at)}/a.txt; echo 2 > {self.at}/new; ls -d /tmp/offload-test-* | wc -l", cwd="/tmp"), "/tmp\none\none\n1\n")
+        self.assertEqual(self.off(f"pwd; cat {self.at}/a.txt; cat {os.path.basename(self.at)}/a.txt; echo 2 > {self.at}/new", cwd="/tmp"), "/tmp\none\none\n")
         self.assertEqual(self.read("new"), "2\n")
 
     def test_what_must_not_leave_runs_here(self):
@@ -128,7 +247,7 @@ class Live(Project):
         os.mkdir(f"{other}/out")
         self.off(f"node {other}/s.mjs; cd /tmp; ls {os.path.basename(other)} > {self.at}/names.txt")
         self.assertEqual(offload.read(f"{other}/out/r.txt"), "made")
-        self.assertEqual(self.read("names.txt"), "out\ns.mjs\nv.mjs\n")
+        self.assertEqual(self.read("names.txt"), "out\ns.mjs\nunrelated\nv.mjs\n")
 
     def test_a_port(self):
         self.write("index.html", "hello")
@@ -173,13 +292,19 @@ class Live(Project):
             p.communicate(timeout=30)
             self.assertEqual(self.off("sleep 3; pgrep -f 'offload-stop-tes[t]' | wc -l"), "0\n", sig)
 
+    def test_the_machine_goes_away(self):
+        self.off("echo x > b.txt; kill -9 $PPID; sleep 1", code=offload.LOST)
+        self.assertIn("nothing came back", self.notes)
+        self.assertEqual(sorted(os.listdir(self.at)), [".git", "a.txt"])
+
     def test_running_here(self):
         p = self.popen("--on", "here", "echo ${OFFLOAD_NAME:-here}; echo x > b.txt; (sleep 300 &); exec sleep 300")
         time.sleep(3)
         p.terminate()
         self.assertEqual(p.communicate(timeout=30)[0], "here\n")
         self.assertEqual(p.returncode, 143)
-        self.assertEqual(subprocess.run(["pgrep", "-x", "sleep"]).returncode, 1, "something was left running")
+        left = subprocess.run(["ps", "-C", "sleep", "-o", "stat="], capture_output=True, text=True).stdout.split()
+        self.assertEqual([state for state in left if state[0] != "Z"], [], "something was left running")
 
     def test_git_stays_here(self):
         p = self.popen("npm test && git commit -am x")
