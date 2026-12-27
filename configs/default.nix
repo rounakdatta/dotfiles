@@ -16,6 +16,7 @@
     ./codeman
     ./paseo
     ./festie-doctor
+    ./offload
     ./go
     ./cargo
     ./mic

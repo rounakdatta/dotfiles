@@ -516,6 +516,15 @@ in
       enable = true;
     };
 
+    # Heavy commands go to whichever machine has room. The others are this same
+    # image, started as workers by agentfest's chart; homelab.setup says where.
+    offload = {
+      enable = true;
+      workers = "agentfest-worker.apps.svc.cluster.local:2222";
+      hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILUImtNPelGcNET12H7NtH/FfLYTMVCGDzkd5SvHIrdU";
+      keepHere = [ "~/work" ];
+    };
+
     # The PAT-over-HTTPS path is not deterministic on a container that boots
     # with a locked GPG key — see the option's description in configs/git. The
     # mounted SSH key needs no passphrase, so git uses that instead.
