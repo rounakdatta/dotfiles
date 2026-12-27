@@ -472,12 +472,12 @@ let
           hooks = [{ type = "command"; command = "${config.programs.offload.hint}"; timeout = 5; }];
         }]
         ++ lib.optionals isDarwin [{ matcher = "AskUserQuestion"; hooks = trackerHook; }]
-          # bash-history: writes each Bash tool call into atuin. atuin refuses
-          # without $ATUIN_SESSION, which only its shell integration sets -- and a
-          # session Codeman launches never has it. On festie this failed on every
-          # single Bash call (atuin held 0 entries, ever) while costing ~200 ms a
-          # call, so it is left to hosts where Claude runs from a shell.
-          ++ lib.optionals (!codemanHost) [{
+        # bash-history: writes each Bash tool call into atuin. atuin refuses
+        # without $ATUIN_SESSION, which only its shell integration sets -- and a
+        # session Codeman launches never has it. On festie this failed on every
+        # single Bash call (atuin held 0 entries, ever) while costing ~200 ms a
+        # call, so it is left to hosts where Claude runs from a shell.
+        ++ lib.optionals (!codemanHost) [{
           matcher = "Bash";
           hooks = [
             {
