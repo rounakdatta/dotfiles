@@ -324,8 +324,9 @@ def worker(verb):
         prepare(**given)
     elif verb == "run":
         serve(given)
-    elif verb == "result":
-        print(read(f"{STATE}/results/{given}"))
+    elif verb == "result":  # with its files as they are by now: another job may have changed one since, or brought a newer one from home
+        result = json.loads(read(f"{STATE}/results/{given}"))
+        print(json.dumps({**result, "new": {p: now for p in result["new"] if (now := state_of(p)) is not None}}))
 
 
 def prepare(clear, gone):
@@ -826,8 +827,6 @@ class Sending:
         """Makes the copies there the same as here. Where another job of ours is at work, only what somebody has changed here since then goes there: the rest is its business."""
         needs, mine = self.needs, self.needs.all()
         beside = {j["id"]: [q for q in j["paths"] if any(overlap(p, q) for p in mine)] for j in others}
-        while any(beside.get(j["id"]) for j in running("pushing")):
-            time.sleep(0.2)
         at_work = [j for j in running("sent") if beside.get(j["id"])]
         shared = {p for p in mine if any(overlap(p, q) for j in at_work for q in beside[j["id"]])}
         now = {p: {q: what for q, what in tree(p).items() if q not in self.hidden} for p in needs.folders | needs.files}
@@ -855,15 +854,13 @@ class Sending:
         warmth(needs.folders, self.to.host)
         return sum(int(n.replace(",", "")) for n in re.findall(r"Total bytes sent: ([\d,]+)", said))
 
-    def go(self, sent):
-        """Runs it, and brings back what it changed."""
-        self.run()
+    def finish(self, sent):
+        """Brings back what it changed, and says how it went."""
         so_far = "nothing came back"
         try:
             result = self.insist(lambda: json.loads(self.to.call("result", self.id)))
             so_far = f"the command ended with {result['code']}, but not all of its files came back"
-            with lock(f"pull-{self.to.host}"):  # one at a time: each looks at what the last one wrote here
-                came, removed = self.pull(result)
+            came, removed = self.pull(result)
         except OSError as e:
             say(f"lost {self.to.name} on the way: {so_far}. Run it again ({e})")
             return LOST
@@ -1043,24 +1040,35 @@ def status():
         print("No other machine answers: commands run here.")
 
 
+def in_turn(job):
+    """Waits for those before us. Files go and come one job at a time where two have some in common: each builds on what the last one has noted."""
+    while any(j["since"] < job["since"] and j["on"] == job["on"] and any(overlap(p, q) for p in job["paths"] for q in j["paths"]) for j in running("moving")):
+        time.sleep(0.2)
+
+
 def send(found, argv, cwd, needs, ports, only):
     """Runs the command on one of these machines, and returns its exit code. None: it has not begun there, so it may run here."""
-    with ExitStack() as held, ExitStack() as pushing:
+    with ExitStack() as held, ExitStack() as moving:
         with lock("choose"):  # one at a time, or all of us would take the same machine
             to = choose(found, needs.folders | needs.outputs, only)
             others = [j for j in running("sent") if j["on"] == to.host]
             job = {"id": uuid.uuid4().hex[:12], "since": time.time(), "on": to.host, "paths": sorted(needs.all())}
             held.enter_context(registered("sent", job))
-            pushing.enter_context(registered("pushing", job))
+            moving.enter_context(registered("moving", job))
         sending = Sending(job["id"], to, argv, cwd, needs, ports)
         sending.announce()
         try:
+            in_turn(job)
             sent = sending.push(others)
         except OSError as e:
             say(f"{to.name}: {e}" + (", so it runs here" if not only else ""))
             return LOST if only else None
-        pushing.close()
-        return sending.go(sent)
+        moving.close()
+        sending.run()
+        with lock("choose"):
+            moving.enter_context(registered("moving", job := {**job, "since": time.time()}))
+        in_turn(job)
+        return sending.finish(sent)
 
 
 def main(argv):
