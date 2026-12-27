@@ -659,7 +659,8 @@ class Sending:
     @contextmanager
     def forwarded(self):
         for port in self.ports:
-            subprocess.run(self.to.ssh("-O", "forward", "-L", f"127.0.0.1:{port}:localhost:{port}", self.to.address), check=True, stdout=subprocess.DEVNULL)
+            if subprocess.run(self.to.ssh("-O", "forward", "-L", f"127.0.0.1:{port}:localhost:{port}", self.to.address), stdout=subprocess.DEVNULL).returncode:
+                sys.exit(f"offload: port {port} is in use on this machine")
         try:
             yield
         finally:
