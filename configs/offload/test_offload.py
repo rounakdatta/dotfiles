@@ -391,7 +391,6 @@ class Live(Project):
 
     def test_two_in_one_folder(self):
         self.write("node_modules/x/i.js", "1\n"), self.write("app/.git/HEAD", ""), self.write("app/old", "")
-        time.sleep(1.1)  # (which of two files is newer, rsync tells by whole seconds)
         first = self.begin("echo made > new; echo changed > a.txt; echo 2 > node_modules/x/i.js; echo 3 > app/deep; echo begun; sleep 9; cat new a.txt node_modules/x/i.js app/deep; echo first > both")
         self.assertEqual(self.off("cat new; echo second > both; rm -f app/old"), "made\n")
         self.assertEqual(self.read("both"), "second\n")

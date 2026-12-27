@@ -353,8 +353,7 @@ def serve(job):
             result = {"code": code, "seconds": round(time.time() - began), "cpu": cpu, **changes(before, watch, job["loose"], began)}
     finally:
         for path in set(job["secrets"]).difference(*(j["secrets"] for j in running("jobs") + running("waiting"))):
-            with suppress(OSError):
-                os.unlink(path)
+            remove(path)
         write(f"{STATE}/results/{job['id']}", json.dumps(result))
     stamp(job["paths"])
     tidy()
@@ -755,7 +754,7 @@ class Sending:
         self.loose = sorted({"/tmp", cwd, *map(os.path.dirname, needs.outputs)})  # new files directly in these come back too
         self.asked = [p for p in needs.asked if is_secret(p)]
         self.tracked = [p for p, tracked in secrets.items() if tracked]
-        self.hidden = [p for p in secrets if p not in self.asked + self.tracked]
+        self.hidden = {p for p in secrets if p not in self.asked + self.tracked}
 
     def announce(self):
         """What goes for the first time may take a moment, and what does not go may be missed."""
@@ -764,7 +763,7 @@ class Sending:
             sys.exit(f"offload: over {TOO_BIG >> 30} GB: {some(big)}. Work in a smaller folder and name what else it needs with --with, or run it here: --on here")
         if (size := sum(new.values())) > 50 << 20:
             say(f"first time on {self.to.name}: sending {size >> 20} MB")
-        if stay := [os.path.relpath(p, self.cwd) for p in self.hidden] + self.stay:
+        if stay := [os.path.relpath(p, self.cwd) for p in sorted(self.hidden)] + self.stay:
             say(f"stayed here, they look like secrets: {some(stay)} (--with NAME sends one)")
         if not self.needs.folders | self.needs.files:
             say("nothing from here went along: name what it needs, or cd to it in the command")
@@ -785,11 +784,11 @@ class Sending:
         """Where we keep how something was here when it last went there, or came from there."""
         return f"{STATE}/last/{self.to.host}-{label(name)}"
 
-    def known(self):
-        """How everything was here when a job of ours last sent or brought it, since this one began."""
+    def known(self, since):
+        """How everything was here when a job of ours last sent or brought it, since then."""
         known = {}
         for note in glob.glob(f"{STATE}/last/{self.to.host}-*"):
-            if os.path.getmtime(note) > self.began:
+            if os.path.getmtime(note) > since:
                 for path, what in load(note).items():
                     known[path] = max(what, known.get(path, what))
         return known
@@ -803,19 +802,19 @@ class Sending:
                     save(self.note(root), load(self.note(root)) | below)
 
     def push(self, others):
-        """Makes the copies there the same as here. Where another job of ours is at work, only what has changed here since they last went goes: the rest is its business."""
+        """Makes the copies there the same as here. Where another job of ours is at work, only what somebody has changed here since then goes there: the rest is its business."""
         needs, mine = self.needs, self.needs.all()
-        theirs = {j["id"]: [q for q in j["paths"] if any(overlap(p, q) for p in mine)] for j in others}
-        while any(theirs.get(j["id"]) for j in running("pushing")):
+        beside = {j["id"]: [q for q in j["paths"] if any(overlap(p, q) for p in mine)] for j in others}
+        while any(beside.get(j["id"]) for j in running("pushing")):
             time.sleep(0.2)
-        in_use = [q for j in running("sent") for q in theirs.get(j["id"], ())]
-        shared = {p for p in mine if any(overlap(p, q) for q in in_use)}
-        now = {p: tree(p) for p in needs.folders | needs.files}
+        at_work = [j for j in running("sent") if beside.get(j["id"])]
+        shared = {p for p in mine if any(overlap(p, q) for j in at_work for q in beside[j["id"]])}
+        now = {p: {q: what for q, what in tree(p).items() if q not in self.hidden} for p in needs.folders | needs.files}
         here = {p: what for q in shared & now.keys() for p, what in now[q].items()}
-        there = {p: what for q in in_use for p, what in load(self.note(q)).items() if within(p, shared)}
-        gone = {p: what for q in shared for p, what in load(self.note(q)).items()} | there
-        clear, gone = sorted(needs.outputs - shared), {p: what for p, what in gone.items() if p not in here}
-        if clear or gone:
+        there = self.known(min(j["since"] for j in at_work)) if at_work else {}
+        news = {p for p, what in here.items() if there.get(p) != what or within(p, self.asked)}  # (those asked for go when their job ends)
+        gone = {p: what for q in shared for p, what in (load(self.note(q)) | there).items() if within(p, [q]) and p not in here and not os.path.lexists(p)}
+        if (clear := sorted(needs.outputs - shared)) or gone:
             self.to.call("prepare", {"clear": clear, "gone": gone})
         rules = [f"+ {exactly(p)}" for p in self.asked + self.tracked] + [f"+ {name}/**" for name in NOT_OURS] + [f"+ {p}" for p in NOT_SECRET]
         rules = [f"--filter={r}" for r in rules + [f"H {p}" for p in SECRET_FILES] + [f"P {name}/" for name in REMADE]]
@@ -823,8 +822,8 @@ class Sending:
         if alone := sorted(now.keys() - shared):
             # (the whole list at once: folder by folder, 20,000 files took 5.6 s instead of 1.6 s over a line of 200 ms)
             said += self.rsync("-r", "--no-inc-recursive", "--delete-before", "--stats", *rules, *alone, to)[0]
-        if news := {p for p, what in here.items() if there.get(p) != what} | {p for p in self.asked + self.tracked if p in here}:
-            said += self.rsync("--update", "--stats", *rules, "/", to, names=sorted(news))[0]
+        if news:
+            said += self.rsync("--stats", *rules, "/", to, names=sorted(news))[0]
         with lock("notes"):
             for path, what in now.items():
                 save(self.note(path), what)
@@ -900,7 +899,7 @@ class Sending:
         """Brings back what changed there, except where somebody else changed the same file here meanwhile. What gives way is kept for a while."""
         needs, new, aside = self.needs, result["new"], f"{STATE}/pulled/{self.id}"
         stays = {}  # node_modules and the like that exist only there
-        went, known = {p: what for q in needs.folders | needs.files for p, what in tree(q).items()}, self.known()
+        went, known = {p: what for q in needs.folders | needs.files for p, what in tree(q).items()}, self.known(self.began)
 
         def is_known(path):
             """Whether another job took this there, or brought it here: that is no work of this one, and may be gone from here by now."""
