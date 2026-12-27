@@ -129,8 +129,14 @@ class Parts(Project):
             self.write(name, "", 0o600, at=site)
         for extra, stay in {"": [".env", "mine.txt", "out/.env", "out/mine.txt"], "/.env": ["mine.txt", "out/.env", "out/mine.txt"], "/out": [".env", "mine.txt", "out/.env"], "/": [".env", "mine.txt", "out/.env", "out/mine.txt"]}.items():
             offload.tree.cache_clear()
-            sending = offload.Sending("1", self.machine(), ["x"], site, offload.Needs(["x"], site, [site + extra] if extra else []))
+            sending = offload.Sending("1", self.machine(), offload.Needs(["x"], site, [site + extra] if extra else []))
             self.assertEqual(sorted(p[len(site) + 1:] for p in sending.hidden), stay, extra)
+            self.assertEqual(sending.lent, {f"{site}/.env"} if extra == "/.env" else set())
+        sending.remember({f"{site}/{name}": offload.state_of(f"{site}/{name}") for name in (".env", "mine.txt", "out/mine.txt")})
+        self.write("mine.txt", "2", 0o600, at=site)
+        offload.tree.cache_clear()
+        sending = offload.Sending("1", self.machine(), offload.Needs(["x"], site))
+        self.assertEqual((sorted(p[len(site) + 1:] for p in sending.hidden), sending.lent), (["mine.txt", "out/.env"], set()), "what was made there may go there, as long as it is still that")
 
     def test_which_command_gets_our_input(self):
         gets = lambda *command: offload.Sending.reads_input(type("", (), {"command": command}))
@@ -167,10 +173,11 @@ class Parts(Project):
         os.symlink(f"{self.home}/.config", f"{site}/out")
         for name in ("offload-came.txt", "offload-ours.txt"):
             self.addCleanup(os.unlink, self.write(name, "", at="/tmp"))
+        os.mkfifo(f"{self.home}/personal/pipe.log")
         good = [f"{site}/src/x.js", f"{site}/new/deep/y", "/tmp/offload-new.png", "/tmp/offload-came.txt", f"{self.home}/personal/new.csv", film, f"{site}/link"]
         bad = [f"{site}/../lib/x", f"{site}/out/x/y", f"{site}/.git/hooks/pre-commit", f"{site}/sub/.git/config", f"{self.home}/.ssh/authorized_keys",
                "/tmp/a/b.png", "/tmp/.x.png", f"{self.home}/.cache/scratch/try/z.js", "/etc/passwd", "relative", "", "//", f"{self.home}/x.txt", self.write("personal/CLAUDE.md", "", at=self.home),
-               "/tmp/offload-ours.txt", "/tmp/offload.py", f"{self.home}/personal/new.js", f"{self.home}/personal/CLAUDE.local.md", f"{self.home}/personal/package.json", f"{film}/x", f"{site}/link/x", f"{site}/link/deep/x", f"{site}/a\0etc"]  # (nothing below a file: it may come as a link)
+               "/tmp/offload-ours.txt", "/tmp/offload.py", f"{self.home}/personal/new.js", *(f"{self.home}/personal/{name}" for name in ("CLAUDE.local.md", "package.json", "go.work", "opencode.json", "compose.yaml", "pipe.log")), f"{film}/x", f"{site}/link/x", f"{site}/link/deep/x", f"{site}/a\0etc"]  # (nothing below a file: it may come as a link)
         came = {"/tmp/offload-came.txt": (1, offload.state_of("/tmp/offload-came.txt"))}
         self.assertEqual(list(filter(offload.acceptable({*good, *bad}, {site, film}, ["/tmp", f"{self.home}/personal"], came), good + bad)), good)
         self.assertEqual([offload.acceptable(files, {site}, [], {})(site) for files in (set(), {site})], [True, False], "never a file where all of it was")
@@ -354,6 +361,8 @@ class Live(Project):
         self.assertEqual(self.off("find out -type f"), "")
         self.assertEqual(self.off("--with", "out", "find out -type f; cat out/mine"), "out/mine\nm\n", "whoever names a folder wants what is private in it")
         self.assertEqual(self.off("--with", "MY_TOKEN", "echo $MY_TOKEN", env={"MY_TOKEN": "t"}), "t\n")
+        self.write("mine.template", "S=1\n", 0o600)
+        self.off("cat mine.template", code=1)
 
     def test_a_secret_that_was_asked_for(self):
         self.write(".env", "S=1\n")
@@ -362,6 +371,38 @@ class Live(Project):
         self.assertEqual(self.end(first), "S=1\n", "still there for the first")
         self.assertEqual(self.read(".env"), "S=1\n", "and still here")
         self.assertEqual(self.off("ls -A"), ".git\na.txt\n", "and gone from there")
+        self.assertEqual(self.off("--with", ".env", "echo S=2 > .env; cat .env"), "S=2\n")
+        self.assertRegex(self.notes, "does not come back.*/.env")
+        self.assertEqual(self.read(".env"), "S=1\n")
+        self.write("certs.key/one", ""), self.write("certs.key/two.pem", "")
+        self.assertEqual(self.off("--with", "certs.key", "ls certs.key"), "one\ntwo.pem\n", "a secret folder, with all that is in it")
+        self.assertEqual(self.off("find . -path './certs.key/*'"), "")
+
+    def test_a_secret_that_git_keeps(self):
+        self.write("test/tls.key", "")
+        subprocess.run(["git", "-C", self.at, "add", "."], check=True)
+        first = self.begin("echo begun; sleep 5")
+        for asks in (["--with", "test/tls.key"], []):
+            self.assertEqual(self.off(*asks, "ls test"), "tls.key\n", "it was never lent")
+        self.end(first)
+        self.assertEqual(self.read("test/tls.key"), "")
+
+    def test_a_result_that_only_we_may_read(self):
+        for i in "12":
+            self.off(f"new=$(mktemp); echo {i} > $new; mv $new made.json")
+            self.assertEqual(self.read("made.json"), f"{i}\n")
+        self.write("made.json", "mine\n", 0o600)
+        self.assertEqual(self.off("ls; new=$(mktemp); echo 3 > $new; mv $new made.json"), "a.txt\n")
+        self.assertIn("yours were kept", self.notes)
+        self.assertEqual(self.read("made.json"), "mine\n")
+
+    def test_what_must_stay_comes_in_while_we_wait(self):
+        with offload.registered("moving", {"id": "other", "since": 0, "paths": [self.at]}):
+            p = self.popen("ls; echo ${OFFLOAD_NAME:-here}")
+            while len(offload.running("moving")) < 2:
+                time.sleep(0.1)
+            self.write("clone/.git/config", f'[remote "origin"]\n\turl = {offload.HOME}/work/thing\n')
+        self.assertEqual(self.end(p), "a.txt\nclone\nhere\n")
 
     def test_input(self):
         big = "x" * 300_000 + "\n"

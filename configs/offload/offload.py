@@ -15,10 +15,10 @@ changed, and exits with its code. A background process ends with the command. Wh
 answers, or the command needs something that must not leave this one, it runs here. When all are
 full it waits its turn.
 
-These never leave: dot-folders of the home, the folders in keepHere (~/.config/offload.json) and other
-copies of the repositories there. Nor, unless --with names them: files that only you may read (chmod
-600), and files and variables that look like secrets. What a command replaces or deletes here is kept
-in ~/.cache/offload/pulled: the last 2 GB, for three days.
+These never leave: dot-folders of the home but for ~/.cache/scratch, the folders in keepHere
+(~/.config/offload.json) and other copies of the repositories there. Nor, unless --with names them:
+files that only you may read (chmod 600), and files and variables that look like secrets. What a
+command replaces or deletes here is kept in ~/.cache/offload/pulled: the last 2 GB, for three days.
 """
 import ctypes, fcntl, fnmatch, glob, hashlib, json, marshal, os, re, select, shlex, shutil, signal, socket, stat, subprocess, sys, termios, threading, time, uuid, zlib
 from contextlib import ExitStack, contextmanager, suppress
@@ -27,7 +27,7 @@ from functools import cache
 HOME = os.path.expanduser("~")
 STATE = f"{HOME}/.cache/offload"
 CONFIG = f"{HOME}/.config/offload.json"
-LOOSE_NOTE = f"{STATE}/last/loose"
+MADE_THERE = f"{STATE}/made-there"
 SPARE_MB = 2048  # a job starts only where this much memory is free
 PATIENCE = 1200  # seconds to wait for a turn before giving up
 KEEP_DAYS = 3  # how long the others keep a copy nobody uses, and this one what a command has replaced
@@ -37,11 +37,11 @@ BUSY, LOST = 75, 76  # exit codes of our own: no room in time; the other machine
 # Folders a tool can always make again. One that exists only on the other machine stays there.
 REMADE = ("node_modules", ".venv", "venv", "target", "__pycache__", ".next", ".turbo", ".gradle", ".pytest_cache", ".mypy_cache")
 NOT_OURS = ("node_modules", ".venv", "venv", "site-packages", ".git")  # a tool's own files: none of our secrets, whatever they are called
-SECRET_FILES = (".env", ".env.*", ".env-*", "*.env", ".envrc", ".dev.vars", "*.tfvars", ".npmrc", ".netrc", ".pgpass", ".git-credentials", "*.pem", "*.key", "*.p12",
+SECRET_FILES = (".env", ".env.*", ".env-*", "*.env", ".envrc", ".dev.vars", "secrets.*", "*.tfvars", ".npmrc", ".netrc", ".pgpass", ".git-credentials", "*.pem", "*.key", "*.p12",
                 "*.pfx", "*.jks", "*.kdbx", "*.gpg", "id_rsa*", "id_ed25519*", "id_ecdsa*", "credentials.json", "*service-account*.json")
 NOT_SECRET = ("*.example", "*.sample", "*.template", "*.pub")
-# How somebody names a result, and a tool's temporary files are not called. No code, nor anything that an agent reads or a tool looks for in the folders above.
-LOOSE = re.compile(r"(?!CLAUDE|AGENTS|GEMINI|package\.|tsconfig)[^.].*\.(?!(py\w?|so|[cm]?[jt]sx?|\w*sh|toml|ini|cfg)$)\w{1,7}")
+# What people look at or pass on. Nothing that a tool, or an agent, looks for in the folders above its project.
+LOOSE = re.compile(r"[^.].*\.(png|jpe?g|webp|gif|svg|pdf|mp4|webm|mov|mp3|wav|csv|tsv|txt|log|html|docx|xlsx|pptx|zip|gz|tgz|stl|3mf|glb)", re.I)
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|PRIVATE|SESSION|COOKIE|(^|_)(KEY|AUTH|PASS|PW|PAT)(_|$)|API_?KEY", re.I)
 SECRET_VALUE = re.compile(r"://[^/@\s]*:[^/@\s]+@")  # an address with a password in it
 OWN_NAME = re.compile(r"^(_|PWD|OLDPWD|SHLVL|HOME|USER|PATH|SHELL|TMPDIR|HOSTNAME|(CLAUDE|CODEX|PASEO|AGENTFEST|ANTHROPIC|OPENAI|SSH|GPG|MCP|NIX|HOMEBREW|OFFLOAD).*|.*_(SERVICE|PORT)(_.*)?)$")
@@ -354,13 +354,14 @@ def serve(job):
     watch = [p for p in job["paths"] if not p.endswith("/.git")]
     with suppress(OSError), open("/proc/self/oom_score_adj", "w") as f:
         f.write("1000")  # short of memory, the kernel ends the job, not the machine's way in
-    result = {"code": BUSY, "seconds": 0, "cpu": 0, "began": time.time(), "new": {}, "deleted": []}
+    result = {"code": BUSY, "seconds": 0, "cpu": 0, "began": time.time(), "new": {}, "deleted": [], "secrets": []}
     try:
         with turn({k: job[k] for k in ("id", "command", "paths", "secrets", "serves")}, gone=lambda: line.poll(0)):
             before, began = snapshot(watch), time.time()
             code, cpu = run(job["command"], job["cwd"], {**os.environ, **job["env"], "OFFLOAD": "1"}, started)
             seconds = round(time.time() - began)
-            result = {"code": code, "seconds": seconds, "cpu": cpu, "began": began, **changes(before, watch, job["loose"], began)}
+            result |= {"code": code, "seconds": seconds, "cpu": cpu, "began": began, **changes(before, watch, job["loose"], began)}
+            result["secrets"] = [p for p in job["secrets"] if p in result["new"]]
     finally:
         for path in set(job["secrets"]).difference(*(j["secrets"] for j in running("jobs") + running("waiting"))):
             remove(path)
@@ -529,6 +530,7 @@ class Needs:
     """What has to be on the other machine for a command: folders, single files, and paths it may yet write."""
 
     def __init__(self, command, cwd, extra=()):
+        self.command, self.cwd, self.extra = command, cwd, extra
         self.began = time.time()  # what changes here from now on is somebody else's work
         self.folders, self.files, self.outputs = set(), set(), set()
         self.private = set()  # what it needs that must not leave
@@ -790,7 +792,7 @@ def acceptable(files, roots, loose, came):
     def is_loose(path):
         """New here, or still as it once came from there: what this machine has made is not theirs to replace."""
         folder, name = os.path.split(path)
-        return folder in loose and LOOSE.fullmatch(name) and may_go(path) and state_of(path) in (None, came.get(path, (0, None))[1])
+        return folder in loose and LOOSE.fullmatch(name) and may_go(path) and (not os.path.lexists(path) or path in came and came[path][1] == state_of(path))
 
     return lambda p: os.path.normpath(p) == p and "\0" not in p and ".git" not in p.split("/") and bool(is_root(p) or is_sent(os.path.dirname(p)) or is_loose(p))
 
@@ -798,18 +800,20 @@ def acceptable(files, roots, loose, came):
 class Sending:
     """One job on another machine: what it needs goes there, it runs, and what it changed comes back."""
 
-    def __init__(self, id_, machine, command, cwd, needs, ports=()):
-        self.id, self.to, self.command, self.cwd, self.needs, self.ports = id_, machine, command, cwd, needs, ports
+    def __init__(self, id_, machine, needs, ports=()):
+        self.id, self.to, self.needs, self.ports, self.command, self.cwd = id_, machine, needs, ports, needs.command, needs.cwd
         self.mark = f"{STATE}/unfinished/{machine.host}-"  # and its id: there from when a job is sent until its files are here
         self.env, self.stay = carried_env(needs.variables)
-        secrets = {p: False for p in needs.files if is_secret(p, state_of(p))}
+        self.loose = sorted({"/tmp", self.cwd, *map(os.path.dirname, needs.outputs)})  # new files directly in these come back too
+        private, made = {p: False for p in needs.files if is_secret(p, state_of(p))}, load(MADE_THERE)
         for folder in needs.folders:
-            secrets.update(secrets_in(folder))
-        self.loose = sorted({"/tmp", cwd, *map(os.path.dirname, needs.outputs)})  # new files directly in these come back too
-        self.asked = [p for p in needs.asked if is_secret(p, state_of(p))]
-        parts = [p for p in needs.asked if project(p) != p]  # who names a part of a project wants what is private in it, too
-        self.tracked = [p for p, tracked in secrets.items() if tracked]
-        self.hidden = {p for p, tracked in secrets.items() if not tracked and not within(p, self.asked) and (is_secret(p) or not within(p, parts))}
+            private.update(secrets_in(folder))
+        known = {p for p, tracked in private.items() if tracked or p in made and made[p][1] == state_of(p)}  # no news over there
+        secrets = [p for p in needs.asked if is_secret(p)]  # each goes with all that is in it
+        parts = secrets + [p for p in needs.asked if project(p) != p]  # of a project: each goes with what is private in it, but for secrets
+        self.goes = {p for p in private if p in known or within(p, secrets if is_secret(p) else parts)}
+        self.hidden = private.keys() - self.goes
+        self.lent = {p for p in self.goes - known if is_secret(p)}  # for this job only: they are removed there when it ends
 
     def announce(self):
         """What goes for the first time may take a moment, and what does not go may be missed."""
@@ -826,13 +830,13 @@ class Sending:
             say("its input stayed here: name it with - (as in 'cat - | …'), or give a script as offload - <<'END'")
 
     def rsync(self, *args, names=(), rules=()):
-        """Copies files between here and there: all of its arguments but for these rules, or just those names. Returns what it says, and what it could not read."""
+        """Copies files between here and there: all of its arguments but for these rules, or just those names. Returns what it could not read."""
         # (that window: times are the same to the nanosecond, or two edits within a second pass for one)
         command = ["rsync", "-e", shlex.join(self.to.ssh()), "-lptR", "--no-implied-dirs", "--modify-window=-1", "--compress", "--compress-choice=zstd", "--compress-level=1", "--timeout=90",
                    "--from0", "--files-from=-" if names else "--filter=merge -", *args]
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/") as rsync:
             try:
-                said, errors = rsync.communicate(b"\0".join(map(os.fsencode, [p[1:] for p in names] or rules)), timeout=1800)
+                _, errors = rsync.communicate(b"\0".join(map(os.fsencode, [p[1:] for p in names] or rules)), timeout=900)
             except subprocess.TimeoutExpired:
                 raise OSError("it takes no files") from None
             finally:
@@ -841,14 +845,14 @@ class Sending:
         # 24: a file went away meanwhile, as files do while people work. 23 from the end that sends: one that it cannot read.
         if rsync.returncode not in (0, 24) and not (rsync.returncode == 23 and errors and all("[sender" in e for e in errors)):
             raise OSError(errors[0] if errors else f"rsync ended with {rsync.returncode}")
-        return said.decode(errors="replace"), [e for e in errors if "[sender" in e]
+        return [e for e in errors if "[sender" in e]
 
     def remember(self, came):
-        """Takes a note of what a job has made: for the jobs that run beside us, and for the next ones in these folders."""
+        """Takes a note of what a job has made: for the jobs that run beside us, and for the next ones in these folders. And of what we would later take for somebody's own."""
         save(self.to.note(self.id), came)
-        if loose := {p: what for p, what in came.items() if not within(p, self.needs.all())}:
-            with lock("loose"):
-                save(LOOSE_NOTE, loose, load(LOOSE_NOTE))
+        if odd := {p: what for p, what in came.items() if what and (is_secret(p, what) or not within(p, self.needs.all()))}:
+            with lock("made-there"):
+                save(MADE_THERE, odd, {p: noted for p, noted in load(MADE_THERE).items() if noted[1] == state_of(p)})
         for root in self.needs.all():
             if below := {p: what for p, what in came.items() if within(p, [root])}:
                 save(note := self.to.note(root), below, load(note))
@@ -872,7 +876,7 @@ class Sending:
         self.went = {p: what for below in now.values() for p, what in below.items()}
         here = {p: what for q in shared & now.keys() for p, what in now[q].items()}
         there = self.to.known(min(j["since"] for j in at_work)) if at_work else {}
-        news = {p for p, what in here.items() if there.get(p) != what or within(p, self.asked)}  # (those asked for go when their job ends)
+        news = {p for p, what in here.items() if there.get(p) != what or p in self.lent}  # (those go when the job ends that they were lent to)
         for p in list(news):  # and the folders above: a job may have put a file in the place of one
             while (p := os.path.dirname(p)) in here and p not in news:
                 news.add(p)
@@ -880,15 +884,16 @@ class Sending:
         gone = {p: what for p, what in (before | there).items() if within(p, shared) and p not in here and not os.path.lexists(p)}
         if (clear := sorted(needs.outputs - shared)) or gone:
             self.to.call("prepare", {"clear": clear, "gone": gone})
-        said, to = "", f"{self.to.address}:/"
+        to = f"{self.to.address}:/"
         if alone := sorted(now.keys() - shared):
             # (the whole list at once: folder by folder, 20,000 files took 5.6 s instead of 1.6 s over a line of 200 ms)
-            goes = [*map(exactly, self.asked + self.tracked), *(f"{name}/**" for name in NOT_OURS), *NOT_SECRET]
-            stays = [*(exactly(p) for p in self.hidden if not is_secret(p)), *SECRET_FILES]  # (by their names, too: one may have come since we looked)
-            rules = [f"+ {p}" for p in goes] + [f"H {p}" for p in stays] + [f"P {name}/" for name in REMADE]
-            said += self.rsync("-r", "--no-inc-recursive", "--delete-before", "--stats", *alone, to, rules=rules)[0]
+            # The first rule that fits a path counts, for a folder too. (Names come last: they are for what has come since we looked.)
+            named = {"/".join(parts[:n + 1]) for parts in (p.split("/") for p in self.goes) for n, name in enumerate(parts) if looks_secret(name)}
+            unnamed = {p for p in self.hidden if not looks_secret(os.path.basename(p))}
+            rules = [("+", map(exactly, named)), ("H", map(exactly, unnamed)), ("+", [f"{name}/**" for name in NOT_OURS]), ("+", NOT_SECRET), ("H", SECRET_FILES), ("P", [f"{name}/" for name in REMADE])]
+            self.rsync("-r", "--no-inc-recursive", "--delete-before", *alone, to, rules=[f"{what} {p}" for what, patterns in rules for p in patterns])
         if news:
-            said += self.rsync("--force", "--stats", "/", to, names=sorted(news))[0]
+            self.rsync("--force", "/", to, names=sorted(news))
         for path, what in now.items():
             save(self.to.note(path), what)
         warmth(needs.folders, self.to.host)
@@ -896,9 +901,8 @@ class Sending:
             if all(within(p, mine - shared) for p in paths):  # (what it did is undone now)
                 remove(self.mark + id_)
         write(self.mark + self.id, json.dumps(sorted(mine)))
-        return sum(int(n.replace(",", "")) for n in re.findall(r"Total bytes sent: ([\d,]+)", said))
 
-    def finish(self, sent):
+    def finish(self):
         """Brings back what it changed, and says how it went."""
         so_far, mine = "nothing came back", self.needs.all()
         try:
@@ -919,15 +923,14 @@ class Sending:
         except OSError as e:
             say(f"lost {self.to.name} on the way: {so_far}. Run it again ({e})")
             return LOST
-        say(f"{self.to.name}: {result['seconds']} s, {result['cpu']} s of CPU; sent {sent / 1e6:.1f} MB, {came} file{'s'[:came != 1]} came back"
-            + (f", {removed} deleted here" if removed else ""))
+        say(f"{self.to.name}: {result['seconds']} s, {result['cpu']} s of CPU, {came} file{'s'[:came != 1]} came back" + (f", {removed} deleted here" if removed else ""))
         return result["code"]
 
     def run(self):
         """Runs the command there; its output goes straight to ours."""
         outputs = self.needs.outputs
         job = {"id": self.id, "command": self.command, "cwd": self.cwd, "env": self.env, "serves": bool(self.ports), "paths": sorted(self.needs.all()),
-               "make": sorted({self.cwd} | {d for d in map(os.path.dirname, outputs) if os.path.isdir(d)}), "loose": self.loose, "secrets": self.asked}
+               "make": sorted({self.cwd} | {d for d in map(os.path.dirname, outputs) if os.path.isdir(d)}), "loose": self.loose, "secrets": sorted(self.lent)}
         with self.forwarded():
             ssh = subprocess.Popen(self.to.ssh(self.to.address, "offload --worker run"), stdin=subprocess.PIPE)
             ssh.stdin.write(json.dumps(job).encode() + b"\n")
@@ -1001,7 +1004,7 @@ class Sending:
             shutil.move(path, aside + path)
 
         made = sorted(p for p in new if not is_known(p) and comes_back(p))
-        accepted = acceptable({p for p in new if new[p]}, needs.all(), self.loose, load(LOOSE_NOTE))
+        accepted = acceptable({p for p in new if new[p]}, needs.all(), self.loose, load(MADE_THERE))
         folders, ours = set(), set()
         for path in made:  # the folders first, from the top: one may take the place of a link, and only then is there a way into it
             if not new[path] and accepted(path):
@@ -1014,7 +1017,7 @@ class Sending:
                     os.makedirs(path, exist_ok=True)
                 folders.add(path)
         files = {p for p in made if new[p] and accepted(p)}
-        deleted = {p for p in result["deleted"] if comes_back(p) and within(p, needs.all()) and accepted(p) and not within(p, self.asked)}  # (those asked for always go when a job ends)
+        deleted = {p for p in result["deleted"] if comes_back(p) and within(p, needs.all()) and accepted(p) and p not in self.lent}
         ours |= set(filter(is_ours, files | deleted))
         for path in files - ours:
             if os.path.isdir(path) and not os.path.islink(path):
@@ -1024,7 +1027,8 @@ class Sending:
         fetch, unread, removed = sorted(p for p in files - ours if os.path.isdir(os.path.dirname(p))), (), 0
         if fetch:  # (by their contents: a build may give every file the same time)
             how = ("--checksum", "--ignore-missing-args", "--backup", f"--backup-dir={aside}")
-            unread = self.insist(lambda: self.rsync(*how, f"{self.to.address}:/", "/", names=fetch))[1]
+            again = iter(("", ".2", ".3"))  # (ours gives way to the first try, and a second one must not put that in the place of ours)
+            unread = self.insist(lambda: self.rsync(*how, f"--suffix={next(again)}", f"{self.to.address}:/", "/", names=fetch))
         if folders or files:  # (where we have kept ours, or it is gone again, what is there is another one)
             there = {p: (0, 0, *new[p][2:]) for p in files}
             self.remember(dict.fromkeys(folders, ()) | there | {p: now for p in fetch if (now := state_of(p))})
@@ -1037,7 +1041,9 @@ class Sending:
                 removed += 1
         forget(aside)
         if ours:
-            say(f"changed here meanwhile, so yours were kept: {some(sorted(ours))}")
+            say(f"private, or changed here meanwhile, so yours were kept: {some(sorted(ours))}")
+        if result["secrets"]:
+            say(f"changed on {self.to.name}, but a secret does not come back from there: {some(result['secrets'])}")
         if unread:
             say(f"could not be read on {self.to.name}: {some(unread)}")
         if refused := sorted({p for p in made if new[p]} - ours - set(fetch)):
@@ -1105,11 +1111,15 @@ def status():
 
 def in_turn(job):
     """Waits for those before us. Files go and come one job at a time where two have some in common: each builds on what the last one has noted."""
+    tell_at = time.time() + 6
     while any(j["since"] < job["since"] and any(overlap(p, q) for p in job["paths"] for q in j["paths"]) for j in running("moving")):
+        if time.time() > tell_at:
+            say("waiting until the files of another command in this project have come or gone")
+            tell_at = float("inf")
         time.sleep(0.2)
 
 
-def send(found, argv, cwd, needs, ports, only):
+def send(found, needs, ports, only):
     """Runs the command on one of these machines, and returns its exit code. None: it has not begun there, so it may run here."""
     with ExitStack() as held, ExitStack() as moving:
         with lock("choose"):  # one at a time, or all of us would take the same machine
@@ -1120,10 +1130,13 @@ def send(found, argv, cwd, needs, ports, only):
             moving.enter_context(registered("moving", job))
         in_turn(job)
         tree.cache_clear()  # (much may have changed since we looked)
-        sending = Sending(job["id"], to, argv, cwd, needs, ports)
+        if stays := Needs(needs.command, needs.cwd, needs.extra).private:
+            say(f"runs here: {some(sorted(stays))} must not leave this machine")
+            return None
+        sending = Sending(job["id"], to, needs, ports)
         sending.announce()
         try:
-            sent = sending.push(others)
+            sending.push(others)
         except OSError as e:
             say(f"{to.name}: {e}" + (", so it runs here" if not only else ""))
             return LOST if only else None
@@ -1132,7 +1145,7 @@ def send(found, argv, cwd, needs, ports, only):
         with lock("choose"):
             moving.enter_context(registered("moving", job := {**job, "since": time.time()}))
         in_turn(job)
-        return sending.finish(sent)
+        return sending.finish()
 
 
 def main(argv):
@@ -1172,7 +1185,7 @@ def main(argv):
         if needs.private:
             say(f"runs here: {some(sorted(needs.private))} must not leave this machine, or is more than one project")
         elif found := machines(needs.all()):
-            if (code := send(found, argv, cwd, needs, ports, only)) is not None:
+            if (code := send(found, needs, ports, only)) is not None:
                 return code
         elif only:
             sys.exit(f"offload: {only} does not answer")
