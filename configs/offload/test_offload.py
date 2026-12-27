@@ -373,10 +373,18 @@ class Live(Project):
         self.assertEqual(self.off("--with", ".env", "--with", "mine", "cat .env mine; echo S=2 > .env; echo 2 > mine"), "S=1\n1\n")
         self.assertEqual((self.read(".env"), self.read("mine"), self.end(first)), ("S=2\n", "2\n", "S=2\n"), "changed here, and for the other one that has it")
         self.assertEqual(self.off("ls -A"), ".git\na.txt\n", "and gone from there")
+        first = self.begin("--with", ".env", "echo S=3 > .env; echo begun; sleep 6")
+        self.assertEqual((self.off("--with", ".env", "cat .env"), self.end(first), self.read(".env")), ("S=3\n", "", "S=3\n"), "ours does not take the place of what the first one has made of it")
+        for after in (0.7, 1.4, 2.8):
+            p = self.popen("--with", ".env", "sleep 60")
+            time.sleep(after)
+            p.terminate()
+            p.communicate(timeout=30)
+            self.assertEqual(self.off("ls -A"), ".git\na.txt\n", f"stopped after {after} s")
         self.assertEqual(self.off("--with", "certs.key", "ls certs.key"), "one\ntwo.pem\n", "a secret folder, with all that is in it")
         self.assertEqual(self.off(f"touch {stop}; find . -path './certs.key/*'"), "")
         self.end(beside)
-        self.assertEqual((sorted(os.listdir(self.at)), self.read(".env")), ([".env", ".git", "a.txt", "certs.key", "mine"], "S=2\n"), "and still here")
+        self.assertEqual((sorted(os.listdir(self.at)), self.read(".env")), ([".env", ".git", "a.txt", "certs.key", "mine"], "S=3\n"), "and still here")
 
     def test_a_secret_that_git_keeps(self):
         self.write("test/tls.key", "")

@@ -37,8 +37,8 @@ BUSY, LOST = 75, 76  # exit codes of our own: no room in time; the other machine
 # Folders a tool can always make again. One that exists only on the other machine stays there.
 REMADE = ("node_modules", ".venv", "venv", "target", "__pycache__", ".next", ".turbo", ".gradle", ".pytest_cache", ".mypy_cache")
 NOT_OURS = ("node_modules", ".venv", "venv", "site-packages", ".git")  # a tool's own files: none of our secrets, whatever they are called
-SECRET_FILES = (".env", ".env.*", ".env-*", "*.env", ".envrc", ".dev.vars", "secrets.json", "secrets.toml", "secrets.y*ml", "*.tfvars", ".npmrc", ".netrc", ".pgpass", ".git-credentials", "*.pem", "*.key", "*.p12",
-                "*.pfx", "*.jks", "*.kdbx", "*.gpg", "id_rsa*", "id_ed25519*", "id_ecdsa*", "credentials.json", "*service-account*.json")
+SECRET_FILES = (".env", ".env.*", ".env-*", "*.env", ".envrc", ".dev.vars", "secrets.json", "secrets.toml", "secrets.y*ml", "*.tfvars", ".npmrc", ".netrc", ".pgpass", ".git-credentials",
+                "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.kdbx", "*.gpg", "id_rsa*", "id_ed25519*", "id_ecdsa*", "credentials.json", "*service-account*.json")
 NOT_SECRET = ("*.example", "*.sample", "*.template", "*.pub")
 # What people look at or pass on. Nothing that a tool, or an agent, looks for in the folders above its project.
 LOOSE = re.compile(r"[^.].*\.(png|jpe?g|webp|avif|gif|svg|pdf|mp4|webm|mov|mkv|mp3|m4a|ogg|wav|csv|tsv|txt|log|html|docx|xlsx|pptx|zip|tar|gz|tgz|stl|3mf|glb)", re.I)
@@ -860,6 +860,15 @@ class Sending:
             if below := {p: what for p, what in came.items() if within(p, [root])}:
                 save(note := self.to.note(root), below, load(note))
 
+    def lent_to_us_alone(self):
+        return self.lent.difference(*(j["paths"] for j in running("lent") if j["id"] != self.id and j["on"] == self.to.host))
+
+    def take_back(self):
+        """What was lent for this job goes from there, however it has ended."""
+        if over := self.lent_to_us_alone():
+            with suppress(OSError):  # (else the next job in the project does it)
+                self.to.call("prepare", {"clear": sorted(over), "gone": {}})
+
     def stopped(self):
         """Jobs that were stopped before their files were here: id -> the folders and files each had there."""
         living, found = {j["id"] for j in running("sent")}, {}
@@ -879,7 +888,8 @@ class Sending:
         self.went = {p: what for below in now.values() for p, what in below.items()}
         here = {p: what for q in shared & now.keys() for p, what in now[q].items()}
         there = self.to.known(min(j["since"] for j in at_work)) if at_work else {}
-        news = {p for p, what in here.items() if there.get(p) != what or p in self.lent}  # (those go when the job ends that they were lent to)
+        lent = self.lent_to_us_alone()
+        news = {p for p, what in here.items() if there.get(p) != what or p in lent}  # (those went from there with the last job that had them)
         for p in list(news):  # and the folders above: a job may have put a file in the place of one
             while (p := os.path.dirname(p)) in here and p not in news:
                 news.add(p)
@@ -923,9 +933,6 @@ class Sending:
             came, removed = self.pull(result)
             for id_ in done:
                 remove(self.mark + id_)
-            if over := self.lent.difference(*(j["paths"] for j in running("lent") if j["id"] != self.id and j["on"] == self.to.host)):
-                with suppress(OSError):  # (else the next job in the project does it)
-                    self.to.call("prepare", {"clear": sorted(over), "gone": {}})
         except OSError as e:
             say(f"lost {self.to.name} on the way: {so_far}. Run it again ({e})")
             return LOST
@@ -1061,7 +1068,7 @@ def forget(newest):
     total, keep = weigh(newest), KEEP_DAYS * 86400
     with suppress(OSError):  # (another job is doing the same)
         for folder in sorted(glob.glob(f"{STATE}/pulled/*"), key=os.path.getmtime, reverse=True):
-            if folder != newest:
+            if not folder.startswith(newest):  # (its second and third try have folders of their own)
                 total += weigh(folder)
                 if total > 2 << 30 or older(folder, keep):
                     remove(folder)
@@ -1124,7 +1131,7 @@ def in_turn(job):
 
 def send(found, needs, ports, only):
     """Runs the command on one of these machines, and returns its exit code. None: it has not begun there, so it may run here."""
-    with ExitStack() as held, ExitStack() as moving:
+    with ExitStack() as moving, ExitStack() as held:  # (the turn goes last: whoever comes next finds nothing half done)
         with lock("choose"):  # one at a time, or all of us would take the same machine
             to = choose(found, needs.folders | needs.outputs, only)
             others = [j for j in running("sent") if j["on"] == to.host]
@@ -1138,6 +1145,7 @@ def send(found, needs, ports, only):
             return None
         sending = Sending(job["id"], to, needs, ports)
         held.enter_context(registered("lent", {**job, "paths": sorted(sending.lent)}))
+        held.callback(sending.take_back)
         sending.announce()
         try:
             sending.push(others)
