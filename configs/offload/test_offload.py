@@ -126,7 +126,7 @@ class Live(Project):
             with open(f"{other}/{name}", "w") as f:
                 f.write(text)
         os.mkdir(f"{other}/out")
-        self.off(f"node {other}/s.mjs; ls {other} > names.txt")
+        self.off(f"node {other}/s.mjs; cd /tmp; ls {os.path.basename(other)} > {self.at}/names.txt")
         self.assertEqual(offload.read(f"{other}/out/r.txt"), "made")
         self.assertEqual(self.read("names.txt"), "out\ns.mjs\nv.mjs\n")
 

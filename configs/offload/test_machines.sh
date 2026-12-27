@@ -6,6 +6,8 @@ cd "$(dirname "$(realpath "$0")")"
 keys=$(mktemp -d)
 ssh-keygen -q -t ed25519 -N '' -C '' -f "$keys/client"
 ssh-keygen -q -t ed25519 -N '' -C '' -f "$keys/host"
+printf '{"workers": "workers:2222", "hostKey": "%s", "key": "~/client", "keepHere": ["~/work"]}' "$(cut -d' ' -f1,2 "$keys/host.pub")" > "$keys/offload.json"
+chmod -R a+rX "$keys"  # (the containers' user is another one)
 
 docker build -q -t offload-test -f - . <<'END'
 FROM debian:stable-slim
@@ -23,8 +25,6 @@ for name in red blue; do
     exec /usr/sbin/sshd -D -e -p 2222 -h ~/host -o AuthorizedKeysFile=/keys/client.pub -o StrictModes=no -o UsePAM=no -o MaxSessions=100 \
       -o 'SetEnv=OFFLOAD_NAME=$name PATH=/usr/local/bin:/usr/bin:/bin'"
 done
-printf '{"workers": "workers:2222", "hostKey": "%s", "key": "~/client", "keepHere": ["~/work"]}' "$(cut -d' ' -f1,2 "$keys/host.pub")" > "$keys/offload.json"
-chmod 644 "$keys/client" "$keys/host"  # (only for the containers, whose user is another; they copy them)
 docker run --rm --network offload-test -v "$keys:/keys:ro" -v "$PWD:/src:ro" -e OFFLOAD=offload offload-test bash -c '
   install -Dm 644 /keys/offload.json ~/.config/offload.json && install -m 600 /keys/client ~/client
   python3 /src/test_offload.py -v "$@"' - "$@" && ok=0 || ok=$?
