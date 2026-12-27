@@ -101,6 +101,8 @@ class Parts(Project):
         self.write(".cache/scratch/clone/.git/config", '[remote "origin"]\n\turl = https://github.com/acme/other\n', at=self.home)
         self.write(".cache/scratch/mine/.git/config", '[remote "origin"]\n\turl = https://github.com/me/acme.git\n', at=self.home)
         self.write(".cache/scratch/task/tree/.git", f"gitdir: {self.home}/work/thing/.git/worktrees/tree", at=self.home)
+        self.write(".cache/scratch/deep/a/b/c/d/e/.git/config", '[remote "origin"]\n\turl = git@github.com:acme/deep\n', at=self.home)
+        self.needs("ls ~/.cache/scratch/deep", folders=["~/.cache/scratch/deep"], private=["~/.cache/scratch/deep/a/b/c/d/e"])
         self.needs("ls ~/.cache/scratch/clone ~/.cache/scratch/mine", folders=["~/.cache/scratch/clone", "~/.cache/scratch/mine"], private=["~/.cache/scratch/clone"])
         self.needs("ls ~/.cache/scratch/task", folders=["~/.cache/scratch/task"], private=["~/.cache/scratch/task/tree"])
         slug = offload.re.sub("[^A-Za-z0-9]", "-", self.home)
@@ -109,12 +111,20 @@ class Parts(Project):
             self.assertEqual((offload.is_broad(p := f"/tmp/claude-1000{path}"), offload.may_go(p)), (broad, goes), p)
 
     def test_secrets(self):
-        names = (".env", ".env.local", ".env-prod", "prod.env", ".env.example", "x.pem", "x.pub", "a.key", "keys.js", "id_rsa", "id_rsa.pub", "env", "node_modules/x/a.pem", ".next/standalone/.env")
-        self.assertEqual([n for n in names if offload.is_secret(n)], [".env", ".env.local", ".env-prod", "prod.env", "x.pem", "a.key", "id_rsa", ".next/standalone/.env"])
-        for name in (".env", ".npmrc", "app/[id]/t.pem", "node_modules/x/.env"):
+        names = (".env", ".env.local", ".env-prod", "prod.env", ".env.example", "x.pem", "x.pub", "a.key", "keys.js", "id_rsa", "id_rsa.pub", "env", "node_modules/x/a.pem", ".next/standalone/.env", "a/.env/prod")
+        self.assertEqual([n for n in names if offload.is_secret(n)], [".env", ".env.local", ".env-prod", "prod.env", "x.pem", "a.key", "id_rsa", ".next/standalone/.env", "a/.env/prod"])
+        for name in (".env", ".npmrc", "app/[id]/t.pem", "node_modules/x/.env", "b/.env/one", "b/.env/two"):
             self.write(name, "")
         subprocess.run(["git", "-C", self.at, "add", ".npmrc", "app"], check=True)
-        self.assertEqual(offload.secrets_in(self.at), {f"{self.at}/.env": False, f"{self.at}/.npmrc": True, f"{self.at}/app/[id]/t.pem": True}, "git keeps two of them")
+        self.assertEqual(offload.secrets_in(self.at), {f"{self.at}/.env": False, f"{self.at}/.npmrc": True, f"{self.at}/app/[id]/t.pem": True, f"{self.at}/b/.env": False}, "git keeps two of them")
+
+    def test_which_command_gets_our_input(self):
+        gets = lambda *command: offload.Sending.reads_input(type("", (), {"command": command}))
+        for command in ("cat -", "cat -; ls", "(cat - | wc)", "wc < /dev/stdin", "cat ->x"):
+            self.assertTrue(gets(command), command)
+        for command in ("ls -l", "echo a-b", "x --", "tee /dev/stdin.txt"):
+            self.assertFalse(gets(command), command)
+        self.assertTrue(gets("python3", "-", "x"))
 
     def test_changes_to_history(self):
         for command in ("git commit -m x", "cd a && git push", "git -C a -c x=y --no-pager fetch", "(git clone a b)", "npm test && git add ."):
@@ -123,28 +133,31 @@ class Parts(Project):
             self.assertFalse(offload.GIT_WRITES.search(command), command)
 
     def test_what_a_command_changed(self):
-        for path in ("top/kept", "top/written", "top/locked/x", "top/dir/x", "lost/x"):
+        for path in ("top/kept", "top/written", "top/locked/x", "top/dir/x", "lost/x", "swapped/x", "lone"):
             self.write(path, "1")
-        roots, loose = [f"{self.at}/top", f"{self.at}/lost"], self.write("loose/before.txt", "")
+        roots, loose = [f"{self.at}/{name}" for name in ("top", "lost", "swapped", "lone")], self.write("loose/before.txt", "")
         before = offload.snapshot(roots)
         since = time.time()
         time.sleep(0.05)
         self.write("top/written", "2"), self.write("top/new/y", ""), self.write("loose/shot-1.png", ""), self.write("loose/.X1-lock", ""), self.write("loose/tmp.Xq3kd9TaBc", "")
-        shutil.rmtree(f"{self.at}/top/dir"), shutil.rmtree(f"{self.at}/lost")
+        shutil.rmtree(f"{self.at}/top/dir"), shutil.rmtree(f"{self.at}/lost"), os.unlink(f"{self.at}/lone")
+        shutil.rmtree(f"{self.at}/swapped"), os.symlink("top", f"{self.at}/swapped")
         os.chmod(f"{self.at}/top/locked", 0)
         self.addCleanup(os.chmod, f"{self.at}/top/locked", 0o755)
         got = offload.changes(before, roots, [os.path.dirname(loose)], since)
         self.assertEqual({k: sorted(p.replace(self.at, "") for p in v) for k, v in got.items()},
-                         {"files": ["/loose/shot-1.png", "/top/new/y", "/top/written"], "folders": ["/top/new"], "deleted": ["/top/dir", "/top/dir/x"]})
+                         {"new": ["/loose/shot-1.png", "/top/new", "/top/new/y", "/top/written"], "deleted": ["/top/dir", "/top/dir/x"]}, "what went as a whole is never deleted")
 
     def test_where_the_other_machine_may_write(self):
-        site = f"{self.home}/personal/site"
+        site, film = f"{self.home}/personal/site", self.write(".cache/scratch/try/film", "", at=self.home)
         os.symlink(f"{self.home}/.config", f"{site}/out")
         self.write("loose.txt", "", at="/tmp") and self.addCleanup(os.unlink, "/tmp/loose.txt")
-        good = [f"{site}/src/x.js", f"{site}/new/deep/y", "/tmp/offload-new.png", "/tmp/loose.txt", f"{self.home}/personal/new.js"]
+        good = [f"{site}/src/x.js", f"{site}/new/deep/y", "/tmp/offload-new.png", "/tmp/loose.txt", f"{self.home}/personal/new.js", film, f"{site}/link"]
         bad = [f"{site}/../lib/x", f"{site}/out/x/y", f"{site}/.git/hooks/pre-commit", f"{site}/sub/.git/config", f"{self.home}/.ssh/authorized_keys",
-               "/tmp/a/b.png", "/tmp/.x.png", f"{self.home}/.cache/scratch/try/z.js", "/etc/passwd", "relative", f"{self.home}/x.txt", self.write("personal/CLAUDE.md", "", at=self.home)]
-        self.assertEqual(offload.acceptable(good + bad, {site}, ["/tmp", f"{self.home}/personal"]), good)
+               "/tmp/a/b.png", "/tmp/.x.png", f"{self.home}/.cache/scratch/try/z.js", "/etc/passwd", "relative", "", "//", f"{self.home}/x.txt", self.write("personal/CLAUDE.md", "", at=self.home),
+               f"{film}/x", f"{site}/link/x", f"{site}/link/deep/x", f"{site}/a\0etc"]  # (nothing below a file: it may come as a link)
+        self.assertEqual(list(filter(offload.acceptable({*good, *bad}, {site, film}, ["/tmp", f"{self.home}/personal"]), good + bad)), good)
+        self.assertEqual([offload.acceptable(files, {site}, [])(site) for files in (set(), {site})], [True, False], "never a file where all of it was")
 
     def test_variables(self):
         for name, value in {"MY_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "s", "PLAIN": "p", "CLAUDE_X": "c", "GH_AUTH": "a", "AUTHOR": "me", "KEYS": "k", "DB": "pg://me:pw@db/x"}.items():
@@ -157,7 +170,7 @@ class Parts(Project):
 
     def machine(self, name="", jobs=(), **more):
         m = offload.Machine("10.0.0.1", 1)
-        m.name = name
+        m.name = m.host = name
         m.vitals = {"cores": 4, "idle": 3, "stolen": 0, "squeezed": 0, "memory": 8000, "waiting": 0, "jobs": [{"since": time.time() - age, "serves": serves} for age, serves in jobs], **more}
         return m
 
@@ -207,25 +220,29 @@ class Parts(Project):
             self.assertEqual([j["id"] for j in offload.running("jobs")], ["a"])
 
     def test_old_copies_go(self):
-        hours = {"5 days": 120, "a day": 24, "now": 0.1, "around": 120, "around/one in use": 0.1, "in use": 120, "in use/below": 120}
-        for name, ago in hours.items():
-            folder = os.path.dirname(self.write(f"personal/{name}/x", "", at=self.home))
-            offload.stamp([folder])
-            mark = next(m for m in glob.glob(f"{offload.STATE}/copies/*") if self.read(m) == folder)
-            os.utime(mark, (time.time() - ago * 3600,) * 2)
-        with offload.registered("jobs", {"id": "a", "since": 1, "folders": [f"{self.home}/personal/in use"]}):
+        hours = {"5 days": 120, "a day": 24, "now": 0.1, "around": 120, "around/one just used": 0.1, "in use": 120, "in use/below": 120, "around a file in use": 120}
+        offload.stamp([os.path.dirname(self.write(f"personal/{name}/x", "", at=self.home)) for name in hours] + [film := self.write("personal/film.mp4", "", at=self.home)])
+        for path, ago in {**{f"{self.home}/personal/{name}": ago for name, ago in hours.items()}, film: 120}.items():
+            os.utime(f"{offload.STATE}/copies/{offload.label(path)}", (time.time() - ago * 3600,) * 2)
+        with offload.registered("jobs", {"id": "a", "since": 1, "paths": [f"{self.home}/personal/{p}" for p in ("in use", "around a file in use/x")]}):
             for free, gone in ((1 << 40, {"5 days"}), (1 << 30, {"5 days", "a day"})):  # (one used just now may still be read from)
                 self.set("shutil", type("", (), {"rmtree": shutil.rmtree, "disk_usage": lambda _: type("", (), {"free": free})}))
                 offload.tidy()
                 self.assertEqual({n for n in hours if not os.path.exists(f"{self.home}/personal/{n}")}, gone)
+        self.assertFalse(os.path.exists(film), "a file that went by itself, too")
+        offload.stamp([f"{self.home}/personal/in use/below/x"], new=False)
+        self.assertLess(time.time() - os.path.getmtime(f"{offload.STATE}/copies/{offload.label(f'{self.home}/personal/in use')}"), 60, "what is about to be used is not old")
 
     def test_what_was_replaced_goes_too(self):
         self.set("weigh", lambda folder: 1 << 30)
         for name, days in {"old": 4, "a": 1, "b": 0.5, "c": 0.1}.items():
             self.write(f"{offload.STATE}/pulled/{name}/x", "", at="/")
             os.utime(f"{offload.STATE}/pulled/{name}", (time.time() - days * 86400,) * 2)
-        offload.forget()
+        offload.forget(f"{offload.STATE}/pulled/c")
         self.assertEqual(sorted(os.listdir(f"{offload.STATE}/pulled")), ["b", "c"], "the newest 2 GB")
+        self.set("weigh", lambda folder: 3 << 30)
+        offload.forget(f"{offload.STATE}/pulled/b")
+        self.assertEqual(os.listdir(f"{offload.STATE}/pulled"), ["b"], "what was replaced just now stays, however large")
 
 
 @unittest.skipUnless(LIVE, "set LIVE to the command")
@@ -277,7 +294,8 @@ class Live(Project):
         self.assertTrue(os.access(f"{self.at}/new/tool", os.X_OK))
         shutil.rmtree(f"{self.at}/new")
         self.write("a.txt", "3\n")
-        self.assertEqual(self.off("cat a.txt; ls"), "3\na.txt\nlink\nrun.sh\n", "what went here must go there")
+        self.assertEqual(self.off("cat a.txt; ls; touch -r a.txt /tmp/.time; echo 4 > a.txt; touch -r /tmp/.time a.txt"), "3\na.txt\nlink\nrun.sh\n", "what went here must go there")
+        self.assertEqual(self.read("a.txt"), "4\n", "as long and as old as before")
 
     def test_dependencies_stay_there(self):
         self.off("mkdir -p node_modules/x lib/.venv && echo 1 > node_modules/x/i.js && echo 2 > lib/.venv/v && echo 3 > lib/kept")
@@ -359,6 +377,10 @@ class Live(Project):
         shutil.rmtree(out)
         self.off("--with", f"{out}/deep", f"D={out[:-4]}; mkdir -p $D-out; ls -A $D-out; echo 2 > $D-out/c")
         self.assertEqual(os.listdir(out), ["c"], "what we removed here is gone there")
+        with open(self.write("film", "", at=out), "w") as f:
+            f.truncate(offload.LARGE)
+        self.off(f"cd /tmp; for i in 1 2; do echo $i > $(printf {out}/frame-%03d.txt $i); done")
+        self.assertEqual(self.read(f"{out}/frame-002.txt"), "2\n", "next to one too large to go")
         broad = tempfile.mkdtemp(prefix="offload-test-", dir=offload.HOME)
         self.addCleanup(shutil.rmtree, broad, True)
         name = os.path.basename(self.at)
@@ -377,6 +399,23 @@ class Live(Project):
         self.assertEqual(self.end(first), "made\nchanged\n2\n3\n", "the others left its files alone")
         self.assertNotIn("yours were kept", self.notes)
         self.assertEqual([self.read(f) for f in ("new", "a.txt", "node_modules/x/i.js", "app/deep", "both")], ["made\n", "changed\n", "2\n", "3\n", "first\n"])
+
+    def test_what_we_do_here_while_one_runs(self):
+        for name in ("old", "older/x", "before", "deleted there", "app/.git/HEAD"):
+            self.write(name, "")
+        stop = f"/tmp/.stop-{os.path.basename(self.at)}"
+        self.addCleanup(offload.remove, stop)
+        first = self.begin(f"rm 'deleted there'; echo begun; until [ -e {stop} ]; do sleep 0.2; done; echo x > app/new; ls")
+        os.unlink(f"{self.at}/old"), shutil.rmtree(f"{self.at}/older"), os.rename(f"{self.at}/before", f"{self.at}/after"), self.write("draft", "")
+        self.assertEqual(self.off("ls; echo > made; echo > result"), "a.txt\nafter\napp\ndraft\n")
+        os.unlink(f"{self.at}/draft"), os.unlink(f"{self.at}/result")
+        self.assertEqual(self.off("ls"), "a.txt\nafter\napp\nmade\n", "what we have made of its results holds, too")
+        self.write("app/draft", "")
+        self.off(f"echo > result; touch {stop}", cwd=f"{self.at}/app")
+        shutil.rmtree(f"{self.at}/app")
+        self.assertEqual(self.end(first), "a.txt\nafter\napp\nmade\n")
+        self.assertEqual((sorted(os.listdir(self.at)), os.listdir(f"{self.at}/app")), ([".git", "a.txt", "after", "app", "made"], ["new"]), "nothing we have deleted comes back")
+        self.assertNotIn("yours were kept", self.notes)
 
     def test_anothers_temporary_files(self):
         first = self.begin("echo begun; end=$((SECONDS + 9)); while [ $SECONDS -lt $end ]; do rm -f tmp*; done")

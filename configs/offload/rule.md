@@ -12,5 +12,5 @@ This machine also runs the homelab's control plane, and its provider holds the C
 - When a call ends, so does everything it started, and a call that is stopped brings nothing back. So put a dev server and the browser that looks at it in one call. Or use `offload --port 5173 npm run dev`: that port answers here too, and the server sees your later edits with the next `offload` in that project.
 - `node_modules`, `.venv`, `target` and the like stay there for the next run unless they exist here. So does anything installed globally.
 - Start as many as you like at once: what does not fit waits its turn. Give each a generous timeout, or run it in the background.
-- Run these here: git commits, logins and signed-in browsers, `pass`, and anything for work.
+- The other machines reach the internet, but not the tailnet or the cluster. So run these here: whatever talks to those, git commits, logins and signed-in browsers, `pass`, and anything for work.
 - `offload --status` shows the machines, `offload --help` the rest.
