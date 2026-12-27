@@ -250,6 +250,11 @@ def state(st):
     return () if stat.S_ISDIR(st.st_mode) else None
 
 
+def state_of(path):
+    with suppress(OSError):
+        return state(os.lstat(path))
+
+
 def snapshot(roots, but=(".git",)):
     """Everything under the roots, except in folders of these names: path -> its state."""
     seen, look = {}, []
@@ -492,6 +497,7 @@ class Needs:
     """What has to be on the other machine for a command: folders, single files, and paths it may yet write."""
 
     def __init__(self, command, cwd, extra=()):
+        self.began = time.time()  # what changes here from now on is somebody else's work
         self.folders, self.files, self.outputs = set(), set(), set()
         self.private = set()  # what it needs that must not leave
         self.asked, self.variables, self.seen = [], [], set()
@@ -746,7 +752,6 @@ class Sending:
 
     def __init__(self, id_, machine, command, cwd, needs, ports=()):
         self.id, self.to, self.command, self.cwd, self.needs, self.ports = id_, machine, command, cwd, needs, ports
-        self.began = time.time()  # what changes here from now on is somebody else's work
         self.env, self.stay = carried_env(needs.variables)
         secrets = {p: False for p in needs.files if is_secret(p)}
         for folder in needs.folders:
@@ -795,7 +800,7 @@ class Sending:
         return known
 
     def remember(self, came):
-        """Takes a note of what came back: for the jobs that run now, and for the next ones in each of these folders."""
+        """Takes a note of what came back, even if it is gone again by now: for the jobs that run beside us, and for the next ones in these folders."""
         with lock("notes"):
             save(self.note(self.id), came)
             for root in self.needs.all():
@@ -824,10 +829,11 @@ class Sending:
             # (the whole list at once: folder by folder, 20,000 files took 5.6 s instead of 1.6 s over a line of 200 ms)
             said += self.rsync("-r", "--no-inc-recursive", "--delete-before", "--stats", *rules, *alone, to)[0]
         if news:
-            said += self.rsync("--stats", *rules, "/", to, names=sorted(news))[0]
+            said += self.rsync("--force", "--stats", *rules, "/", to, names=sorted(news))[0]
         with lock("notes"):
+            late = self.known(needs.began)  # what other jobs have sent or brought since we looked
             for path, what in now.items():
-                save(self.note(path), what)
+                save(self.note(path), what | {p: max(w, what.get(p, w)) for p, w in late.items() if within(p, [path])})
         warmth(needs.folders, self.to.host)
         return sum(int(n.replace(",", "")) for n in re.findall(r"Total bytes sent: ([\d,]+)", said))
 
@@ -900,7 +906,7 @@ class Sending:
         """Brings back what changed there, except where somebody else changed the same file here meanwhile. What gives way is kept for a while."""
         needs, new, aside = self.needs, result["new"], f"{STATE}/pulled/{self.id}"
         stays = {}  # node_modules and the like that exist only there
-        went, known = {p: what for q in needs.folders | needs.files for p, what in tree(q).items()}, self.known(self.began)
+        went, known = {p: what for q in needs.folders | needs.files for p, what in tree(q).items()}, self.known(needs.began)
 
         def is_known(path):
             """Whether another job took this there, or brought it here: that is no work of this one, and may be gone from here by now."""
@@ -916,7 +922,7 @@ class Sending:
             """Changed here since we began, and not by a job. Or a secret we did not send: a file of that name there is another one."""
             with suppress(OSError):
                 st = os.lstat(path)
-                return (is_secret(path) and path not in self.tracked) or (st.st_ctime > self.began and state(st) not in ((), known.get(path, ())))
+                return (is_secret(path) and path not in self.tracked) or (st.st_ctime > needs.began and state(st) not in ((), known.get(path, ())))
 
         def make_way(path):
             os.makedirs(os.path.dirname(aside + path), exist_ok=True)
@@ -941,8 +947,8 @@ class Sending:
         if fetch:  # (by their contents: a build may give every file the same time)
             how = ("--checksum", "--ignore-missing-args", "--backup", f"--backup-dir={aside}")
             unread = self.insist(lambda: self.rsync(*how, f"{self.to.address}:/", "/", names=fetch))[1]
-        if came := {p: state(os.lstat(p)) for p in [*folders, *fetch] if os.path.lexists(p)}:
-            self.remember(came)
+        if folders or fetch:
+            self.remember(dict.fromkeys(folders, ()) | {p: state_of(p) or (time.time_ns(), 0, *new[p][2:]) for p in fetch})
         for path in sorted(deleted - ours, reverse=True):  # (a folder comes after what was in it)
             if os.path.isdir(path) and not os.path.islink(path):
                 with suppress(OSError):  # something of ours is still in it
