@@ -865,8 +865,8 @@ class Sending:
 
     def take_back(self):
         """What was lent for this job goes from there, however it has ended."""
-        if over := self.lent_to_us_alone():
-            with suppress(OSError):  # (else the next job in the project does it)
+        with lock(f"lent-{self.to.host}"), suppress(OSError):  # (else the next job in the project does it)
+            if over := self.lent_to_us_alone():
                 self.to.call("prepare", {"clear": sorted(over), "gone": {}})
 
     def stopped(self):
@@ -1033,7 +1033,7 @@ class Sending:
                     os.makedirs(path, exist_ok=True)
                 folders.add(path)
         files = {p for p in made if new[p] and accepted(p)}
-        deleted = {p for p in result["deleted"] if comes_back(p) and within(p, needs.all()) and accepted(p) and p not in self.hidden}
+        deleted = {p for p in result["deleted"] if comes_back(p) and within(p, needs.all()) and accepted(p) and p not in self.hidden | self.lent}  # (what was lent may just have been taken back)
         ours |= set(filter(is_ours, files | deleted))
         for path in files - ours:
             if os.path.isdir(path) and not os.path.islink(path):
@@ -1148,8 +1148,10 @@ def send(found, needs, ports, only):
             say(f"runs here: {some(sorted(stays))} must not leave this machine")
             return None
         sending = Sending(job["id"], to, needs, ports)
-        held.enter_context(registered("lent", {**job, "paths": sorted(sending.lent)}))
-        held.callback(sending.take_back)
+        if sending.lent:
+            held.callback(sending.take_back)  # (once we are off the register: whoever comes meanwhile sends its own)
+            with lock(f"lent-{to.host}"):  # (not while somebody takes the same back)
+                held.enter_context(registered("lent", {**job, "paths": sorted(sending.lent)}))
         sending.announce()
         try:
             sending.push(others)

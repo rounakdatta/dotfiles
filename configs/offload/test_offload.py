@@ -388,6 +388,7 @@ class Live(Project):
         self.assertEqual(self.off("ls -A"), ".git\na.txt\n", "and gone from there")
         first = self.begin("--with", ".env", "echo S=3 > .env; echo begun; sleep 6")
         self.assertEqual((self.off("--with", ".env", "cat .env"), self.end(first), self.read(".env")), ("S=3\n", "", "S=3\n"), "ours does not take the place of what the first one has made of it")
+        self.assertEqual((self.off("--with", ".env", "rm .env"), self.read(".env")), ("", "S=3\n"), "nothing there deletes one of these")
         for after in (0.7, 1.4, 2.8):
             p = self.popen("--with", ".env", "sleep 60")
             time.sleep(after)
