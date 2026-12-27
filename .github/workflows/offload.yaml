@@ -1,0 +1,13 @@
+name: Test offload
+on:
+  push:
+    paths:
+    - configs/offload/**
+    - .github/workflows/offload.yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v7
+    - run: configs/offload/test_machines.sh
