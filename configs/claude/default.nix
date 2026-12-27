@@ -577,6 +577,11 @@ let
     '';
   };
 
+  # Where npx keeps an MCP server's program, for a shell to run it. Run by npx
+  # itself, each chat's server has the whole npm beside it, waiting: 80 MB.
+  npxPath = package: program:
+    ''"$(npx -y --prefer-offline --package=${package} -c 'command -v ${program}')"'';
+
   # Single MCP inventory for clarity:
   # - `global` -> merged into ~/.claude.json (user-level)
   # - `projectLocal` -> written into <path>/.mcp.json (directory-level)
@@ -649,7 +654,7 @@ let
                   STRAVA_CLIENT_SECRET="$(pass show api-keys/strava-client-secret)" \
                   STRAVA_ACCESS_TOKEN="$(pass show api-keys/strava-access-token)" \
                   STRAVA_REFRESH_TOKEN="$(pass show api-keys/strava-refresh-token)" \
-                  npx -y --prefer-offline @r-huijts/strava-mcp-server@1.2.1
+                  ${npxPath "@r-huijts/strava-mcp-server@1.2.1" "strava-mcp-server"}
               ''
             ];
           };
@@ -659,7 +664,7 @@ let
               "-c"
               ''
                 exec env HEVY_API_KEY="$(pass show api-keys/hevy)" \
-                  npx -y --prefer-offline hevy-mcp@6.1.4
+                  ${npxPath "hevy-mcp@6.1.4" "hevy-mcp"}
               ''
             ];
           };

@@ -521,7 +521,7 @@ in
     offload = {
       enable = true;
       workers = "agentfest-worker.apps.svc.cluster.local:2222";
-      hostKey = "ssh-ed25519 PLACEHOLDER";
+      hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILUImtNPelGcNET12H7NtH/FfLYTMVCGDzkd5SvHIrdU";
       keepHere = [ "~/work" ];
     };
 
