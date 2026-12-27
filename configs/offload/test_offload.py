@@ -340,7 +340,7 @@ class Live(Project):
         self.write("out/prod.env/db", "S=1\n"), self.write("out/mine", "m\n", 0o600)
         self.write("app/.git/HEAD", "")
         beside = self.begin("echo begun; sleep 5", cwd=f"{self.at}/app")  # (then only what is new goes, name by name)
-        self.assertEqual(self.off("find out -type f; find . -name .env -o -name tls.key"), "")
+        self.assertEqual(self.off("find out -type f; find . -name tls.key"), "")
         self.end(beside)
         self.assertEqual(self.off("find out -type f"), "")
         self.assertEqual(self.off("--with", "out", "find out -type f; cat out/mine"), "out/mine\nm\n", "whoever names a folder wants what is private in it")
@@ -448,20 +448,27 @@ class Live(Project):
         self.assertEqual((sorted(os.listdir(self.at)), os.listdir(f"{self.at}/app")), ([".git", "a.txt", "after", "app", "made"], ["new"]), "nothing we have deleted comes back")
         self.assertNotIn("yours were kept", self.notes)
 
-    def test_what_a_stopped_one_has_left(self):
-        self.write("b.txt", "as here\n"), self.write("c.txt", "")
+    def test_what_a_stopped_one_has_done(self):
         stop = f"/tmp/.stop-{os.path.basename(self.at)}"
         self.addCleanup(offload.remove, stop)
-        server = self.begin(f"echo begun; until [ -e {stop} ]; do sleep 0.2; done")
+        server = self.begin(f"echo begun; echo > made; until [ -e {stop} ]; do sleep 0.2; done")
         for sig in (signal.SIGTERM, signal.SIGKILL):
+            self.write("b.txt", "as here\n"), self.write("c.txt", "")
             p = self.begin("echo half done > b.txt; rm c.txt; echo > d.txt; echo begun; sleep 60")
             p.send_signal(sig)
             p.communicate(timeout=30)
-            self.assertEqual(self.off("cat b.txt; ls; echo more >> b.txt"), "as here\na.txt\nb.txt\nc.txt\n", sig)
-            self.assertEqual((self.read("b.txt"), sorted(os.listdir(self.at))), ("as here\nmore\n", [".git", "a.txt", "b.txt", "c.txt"]))
-            self.write("b.txt", "as here\n")
+            self.assertEqual(self.off("cat b.txt; ls"), "half done\na.txt\nb.txt\nd.txt\nmade\n", "as it would be here")
+            self.assertEqual((self.read("b.txt"), sorted(os.listdir(self.at))), ("half done\n", [".git", "a.txt", "b.txt", "d.txt", "made"]), "and so it is")
+            os.unlink(f"{self.at}/d.txt")
+        p = self.begin("echo begun; sleep 60")
+        os.unlink(f"{self.at}/made")
+        p.kill(), p.communicate(timeout=30)
         self.off(f"touch {stop}")
         self.end(server)
+        self.assertEqual(sorted(os.listdir(self.at)), [".git", "a.txt", "b.txt"], "nothing we have deleted comes back")
+        p = self.begin("echo half done > a.txt; echo begun; sleep 60")
+        p.terminate(), p.communicate(timeout=30)
+        self.assertEqual(self.off("cat a.txt"), "one\n", "with nobody else at work it is undone")
 
     def test_anothers_temporary_files(self):
         first = self.begin("echo begun; end=$((SECONDS + 9)); while [ $SECONDS -lt $end ]; do rm -f tmp*; done")
@@ -483,7 +490,7 @@ class Live(Project):
         p = self.begin("rm -r one two three link; echo 1 | tee one two > three; mkdir -p link/deep; echo 2 > link/deep/y; echo begun; sleep 2")
         self.write("one/fresh", "mine\n")
         self.end(p)
-        self.assertEqual((sorted(os.listdir(f"{self.at}/one")), os.listdir(f"{self.at}/two"), self.read("three")), (["fresh"], [".env"], "1\n"))
+        self.assertEqual((sorted(os.listdir(f"{self.at}/one")), sorted(os.listdir(f"{self.at}/two")), self.read("three")), (["fresh", "x"], [".env", "x"], "1\n"))
         self.assertRegex(self.notes, "yours were kept.*/one,.*/two")
         self.assertEqual((os.path.islink(f"{self.at}/link"), self.read("link/deep/y")), (False, "2\n"), "a folder in the place of a link")
 

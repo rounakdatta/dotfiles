@@ -279,17 +279,6 @@ def snapshot(roots, but=(".git",)):
     return seen
 
 
-def reported(since):
-    """What other jobs have told about since then: path -> its state at their end."""
-    found = {}
-    for result in glob.glob(f"{STATE}/results/*"):
-        with suppress(OSError):
-            if os.path.getmtime(result) > since:
-                for path, what in json.loads(read(result))["new"].items():
-                    found[path] = max(tuple(what), found.get(path, ()))
-    return found
-
-
 def changes(before, roots, loose, since):
     """What has happened under the roots, and the new files loose in those other folders: a script may have made up their names."""
     def is_gone(path):  # rather than in a folder that we may no longer read
@@ -326,9 +315,8 @@ def worker(verb):
         prepare(**given)
     elif verb == "run":
         serve(given)
-    elif verb == "result":  # with its files as they are by now: another job may have changed one since, or brought a newer one from home
-        result = json.loads(read(f"{STATE}/results/{given}"))
-        print(json.dumps({**result, "new": {p: now for p in result["new"] if (now := state_of(p)) is not None}}))
+    elif verb == "result":
+        print(json.dumps(outcome(**given)))
 
 
 def prepare(clear, gone):
@@ -366,14 +354,13 @@ def serve(job):
     watch = [p for p in job["paths"] if not p.endswith("/.git")]
     with suppress(OSError), open("/proc/self/oom_score_adj", "w") as f:
         f.write("1000")  # short of memory, the kernel ends the job, not the machine's way in
-    result = {"code": BUSY, "seconds": 0, "cpu": 0, "new": {}, "deleted": []}
+    result = {"code": BUSY, "seconds": 0, "cpu": 0, "began": time.time(), "new": {}, "deleted": []}
     try:
         with turn({k: job[k] for k in ("id", "command", "paths", "secrets", "serves")}, gone=lambda: line.poll(0)):
             before, began = snapshot(watch), time.time()
             code, cpu = run(job["command"], job["cwd"], {**os.environ, **job["env"], "OFFLOAD": "1"}, started)
             seconds = round(time.time() - began)
-            before |= reported(began)  # that is theirs, also if this one has deleted it since
-            result = {"code": code, "seconds": seconds, "cpu": cpu, **changes(before, watch, job["loose"], began)}
+            result = {"code": code, "seconds": seconds, "cpu": cpu, "began": began, **changes(before, watch, job["loose"], began)}
     finally:
         for path in set(job["secrets"]).difference(*(j["secrets"] for j in running("jobs") + running("waiting"))):
             remove(path)
@@ -391,6 +378,18 @@ def copies():
         with suppress(ValueError):  # half written, when the disk was full
             found[json.loads(read(mark))] = mark
     return found
+
+
+def outcome(id_, stopped):
+    """How a job went, and its files as they are by now. Not those that another one has told of, unless that one was stopped before it took them home."""
+    result, told = json.loads(read(f"{STATE}/results/{id_}")), {}
+    for path in glob.glob(f"{STATE}/results/*"):
+        with suppress(OSError, ValueError):
+            if os.path.basename(path) not in (id_, *stopped) and os.path.getmtime(path) > result["began"]:
+                for p, what in json.loads(read(path))["new"].items():
+                    told[p] = max(what, told.get(p, what))
+    return {**result, "new": {p: now for p in result["new"] if (now := state_of(p)) is not None and [*now] != told.get(p)},
+            "deleted": [p for p in {*result["deleted"], *told} if not os.path.lexists(p)]}
 
 
 def stamp(paths, new=True):
@@ -806,7 +805,7 @@ class Sending:
 
     def __init__(self, id_, machine, command, cwd, needs, ports=()):
         self.id, self.to, self.command, self.cwd, self.needs, self.ports = id_, machine, command, cwd, needs, ports
-        self.mark = f"{STATE}/unfinished/{machine.host}-{id_}"  # there from when it is sent until its files are back
+        self.mark = f"{STATE}/unfinished/{machine.host}-"  # and its id: there from when a job is sent until its files are here
         self.env, self.stay = carried_env(needs.variables)
         secrets = {p: False for p in needs.files if is_secret(p, state_of(p))}
         for folder in needs.folders:
@@ -859,24 +858,23 @@ class Sending:
             if below := {p: what for p, what in came.items() if within(p, [root])}:
                 save(note := self.to.note(root), below, load(note))
 
-    def settle(self):
-        """Takes a note of what jobs that were stopped have left there: it never came back, so it has to give way."""
-        living = {j["id"] for j in running("sent")}
+    def stopped(self):
+        """Jobs that were stopped before their files were here: id -> the folders and files each had there."""
+        living, found = {j["id"] for j in running("sent")}, {}
         for mark in glob.glob(f"{STATE}/unfinished/{self.to.host}-*"):
             if (id_ := mark.rsplit("-", 1)[1]) not in living:
-                with suppress(OSError):  # (it may have ended without a word)
-                    left = self.insist(lambda: json.loads(self.to.call("result", id_)))
-                    save(self.to.note(id_), {p: (0, 0, *what[2:]) for p, what in left["new"].items() if what} | dict.fromkeys(left["deleted"]))
-                remove(mark)
+                with suppress(OSError):  # (another job has just seen to it)
+                    found[id_] = json.loads(read(mark))
+        return found
 
     def push(self, others):
         """Makes the copies there the same as here. Where another job of ours is at work, only what somebody has changed here since then goes there: the rest is its business."""
-        self.settle()
         needs, mine = self.needs, self.needs.all()
         beside = {j["id"]: [q for q in j["paths"] if any(overlap(p, q) for p in mine)] for j in others}
         at_work = [j for j in running("sent") if beside.get(j["id"])]
         shared = {p for p in mine if any(overlap(p, q) for j in at_work for q in beside[j["id"]])}
         now = {p: {q: what for q, what in tree(p).items() if q not in self.hidden} for p in needs.folders | needs.files}
+        self.went = {p: what for below in now.values() for p, what in below.items()}
         here = {p: what for q in shared & now.keys() for p, what in now[q].items()}
         there = self.to.known(min(j["since"] for j in at_work)) if at_work else {}
         news = {p for p, what in here.items() if there.get(p) != what or within(p, self.asked)}  # (those asked for go when their job ends)
@@ -899,17 +897,29 @@ class Sending:
         for path, what in now.items():
             save(self.to.note(path), what)
         warmth(needs.folders, self.to.host)
-        write(self.mark, "")
+        for id_, paths in self.stopped().items():
+            if all(within(p, mine - shared) for p in paths):  # (what it did is undone now)
+                remove(self.mark + id_)
+        write(self.mark + self.id, json.dumps(sorted(mine)))
         return sum(int(n.replace(",", "")) for n in re.findall(r"Total bytes sent: ([\d,]+)", said))
 
     def finish(self, sent):
         """Brings back what it changed, and says how it went."""
-        so_far = "nothing came back"
+        so_far, mine = "nothing came back", self.needs.all()
         try:
-            result = self.insist(lambda: json.loads(self.to.call("result", self.id)))
+            stopped = {id_: paths for id_, paths in self.stopped().items() if any(overlap(p, q) for p in mine for q in paths)}
+            ask = lambda id_: json.loads(self.to.call("result", {"id_": id_, "stopped": [*stopped]}))
+            result, done = self.insist(lambda: ask(self.id)), [self.id]
+            for id_, paths in stopped.items():  # what those have done comes with ours: it would have stayed here, too
+                with suppress(OSError):  # (one is still ending)
+                    left = ask(id_)
+                    result["new"] = {p: what for p, what in left["new"].items() if p not in self.went or [*self.went[p][2:]] != what[2:]} | result["new"]
+                    result["deleted"] += left["deleted"]
+                    done += [id_] * all(within(p, mine) for p in paths)
             so_far = f"the command ended with {result['code']}, but not all of its files came back"
             came, removed = self.pull(result)
-            remove(self.mark)
+            for id_ in done:
+                remove(self.mark + id_)
         except OSError as e:
             say(f"lost {self.to.name} on the way: {so_far}. Run it again ({e})")
             return LOST
@@ -970,11 +980,11 @@ class Sending:
         """Brings back what changed there, except where somebody else changed the same file here meanwhile. What gives way is kept for a while."""
         needs, new, aside = self.needs, result["new"], f"{STATE}/pulled/{self.id}"
         stays = {}  # node_modules and the like that exist only there
-        went, known = {p: what for q in needs.folders | needs.files for p, what in tree(q).items()}, self.to.known(needs.began)
+        known = self.to.known(needs.began)
 
         def is_known(path):
             """Whether this is as another job took it there: that is no work of this one, and may be gone from here by now."""
-            return known.get(path) is not None and known[path] != went.get(path) and [*known[path][2:]] == new[path][2:]
+            return known.get(path) is not None and known[path] != self.went.get(path) and [*known[path][2:]] == new[path][2:]
 
         def comes_back(path):
             for made in re.finditer(rf"/({'|'.join(map(re.escape, REMADE))})(?=/|$)", path):
@@ -1008,7 +1018,7 @@ class Sending:
                     os.makedirs(path, exist_ok=True)
                 folders.add(path)
         files = {p for p in made if new[p] and accepted(p)}
-        deleted = {p for p in result["deleted"] if comes_back(p) and within(p, needs.all()) and accepted(p)}
+        deleted = {p for p in result["deleted"] if comes_back(p) and within(p, needs.all()) and accepted(p) and not within(p, self.asked)}  # (those asked for always go when a job ends)
         ours |= set(filter(is_ours, files | deleted))
         for path in files - ours:
             if os.path.isdir(path) and not os.path.islink(path):
