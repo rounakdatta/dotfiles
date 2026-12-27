@@ -729,11 +729,13 @@ class Sending:
     def go(self, sent):
         """Runs it, and brings back what it changed."""
         self.run()
+        so_far = "nothing came back"
         try:
             result = self.insist(lambda: json.loads(self.to.call("result", self.id)))
+            so_far = f"the command ended with {result['code']}, but not all of its files came back"
             came, went = self.pull(result)
-        except (OSError, subprocess.SubprocessError, ValueError) as e:
-            say(f"lost {self.to.name} on the way, so not everything came back. Run it again ({str(e)[-200:]})")
+        except OSError as e:
+            say(f"lost {self.to.name} on the way: {so_far}. Run it again ({e})")
             return LOST
         say(f"{self.to.name}: {result['seconds']} s, {result['cpu']} s of CPU; sent {sent / 1e6:.1f} MB, {came} file{'s'[:came != 1]} came back"
             + (f", {went} deleted here" if went else ""))
@@ -780,13 +782,14 @@ class Sending:
 
     def insist(self, ask):
         """The line may have dropped during a long command. What it left waits at the other end."""
-        for wait in (2, 5):
-            with suppress(OSError, ValueError, subprocess.SubprocessError):
+        for wait in (0, 2, 5):
+            time.sleep(wait)
+            try:
                 self.to.connect()
                 return ask()
-            time.sleep(wait)
-        self.to.connect()
-        return ask()
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                why = e if isinstance(e, OSError) else "it does not answer"
+        raise OSError(why)
 
     def pull(self, result):
         """Brings back what changed there, except where somebody else changed the same file here meanwhile. What gives way is kept for a while."""
@@ -856,7 +859,7 @@ class Sending:
         done = subprocess.run([*self.rsync, "-lpt", "--from0", "--files-from=-", "--ignore-missing-args", "--backup", f"--backup-dir={aside}", f"{self.to.address}:/", "/"],
                               input="\0".join(p.lstrip("/") for p in paths).encode(errors="surrogateescape"), capture_output=True)
         if done.returncode not in (0, 24):
-            raise OSError(done.stderr.decode(errors="replace").strip())
+            raise OSError((done.stderr.decode(errors="replace").splitlines() or [done.returncode])[0])
 
 
 def forget():

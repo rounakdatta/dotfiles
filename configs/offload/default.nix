@@ -41,7 +41,10 @@ in
     hint = lib.mkOption {
       type = lib.types.package;
       readOnly = true;
-      default = pkgs.writeShellScript "offload-hint" (builtins.readFile ./hint.sh);
+      default = pkgs.writeShellScript "offload-hint" (
+        lib.concatMapStrings (folder: "case $PWD/ in ${folder}/*) exit ;; esac\n") cfg.keepHere
+        + builtins.readFile ./hint.sh
+      );
       description = "Claude Code hook that says so when a chat's commands used a lot of CPU here.";
     };
   };
