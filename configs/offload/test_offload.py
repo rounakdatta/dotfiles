@@ -160,6 +160,7 @@ class Live(Project):
         p = self.popen(*words, **more, **({"stdin": subprocess.PIPE} if input is not None else {}))
         out, err = p.communicate(input, timeout=90)
         self.assertEqual(p.returncode, code, f"{words}: {out}{err}")
+        self.assertNotIn("running it here instead", err)
         self.notes = err
         return out
 

@@ -566,6 +566,10 @@ def weigh(folder, enough=TOO_BIG):
     return total, secrets
 
 
+class NotStarted(Exception):
+    """The command has not begun on the other machine, so it may still run here."""
+
+
 class Sending:
     """One job on another machine: what it needs goes there, it runs, and what it changed comes back."""
 
@@ -579,7 +583,10 @@ class Sending:
         self.announce()
         with self.folders_locked() as (alone, share):
             began = time.time()
-            sent = self.push(alone)
+            try:
+                sent = self.push(alone)
+            except OSError as e:
+                raise NotStarted(e)
             share()
             warmth(self.needs.folders, self.to.name)
             self.run()
@@ -797,11 +804,14 @@ def main(argv):
         if to:
             try:
                 return Sending(to, argv, cwd, needs, ports).go()
-            except (OSError, subprocess.SubprocessError) as e:
+            except NotStarted as e:
                 say(f"{to.name}: {e}")
                 if only:
                     return LOST
                 say("running it here instead")
+            except OSError as e:
+                say(f"{to.name}: {e}")
+                return LOST
     with turn({"id": uuid.uuid4().hex[:12], "command": argv, "folders": [], "serves": bool(ports)}, here=True):
         os.nice(10)
         return run(argv, cwd, {**os.environ, "OFFLOAD": "1"})[0]
