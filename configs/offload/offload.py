@@ -37,11 +37,11 @@ BUSY, LOST = 75, 76  # exit codes of our own: no room in time; the other machine
 # Folders a tool can always make again. One that exists only on the other machine stays there.
 REMADE = ("node_modules", ".venv", "venv", "target", "__pycache__", ".next", ".turbo", ".gradle", ".pytest_cache", ".mypy_cache")
 NOT_OURS = ("node_modules", ".venv", "venv", "site-packages", ".git")  # a tool's own files: none of our secrets, whatever they are called
-SECRET_FILES = (".env", ".env.*", ".env-*", "*.env", ".envrc", ".dev.vars", "secrets.*", "*.tfvars", ".npmrc", ".netrc", ".pgpass", ".git-credentials", "*.pem", "*.key", "*.p12",
+SECRET_FILES = (".env", ".env.*", ".env-*", "*.env", ".envrc", ".dev.vars", "secrets.json", "secrets.toml", "secrets.y*ml", "*.tfvars", ".npmrc", ".netrc", ".pgpass", ".git-credentials", "*.pem", "*.key", "*.p12",
                 "*.pfx", "*.jks", "*.kdbx", "*.gpg", "id_rsa*", "id_ed25519*", "id_ecdsa*", "credentials.json", "*service-account*.json")
 NOT_SECRET = ("*.example", "*.sample", "*.template", "*.pub")
 # What people look at or pass on. Nothing that a tool, or an agent, looks for in the folders above its project.
-LOOSE = re.compile(r"[^.].*\.(png|jpe?g|webp|gif|svg|pdf|mp4|webm|mov|mp3|wav|csv|tsv|txt|log|html|docx|xlsx|pptx|zip|gz|tgz|stl|3mf|glb)", re.I)
+LOOSE = re.compile(r"[^.].*\.(png|jpe?g|webp|avif|gif|svg|pdf|mp4|webm|mov|mkv|mp3|m4a|ogg|wav|csv|tsv|txt|log|html|docx|xlsx|pptx|zip|tar|gz|tgz|stl|3mf|glb)", re.I)
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|PRIVATE|SESSION|COOKIE|(^|_)(KEY|AUTH|PASS|PW|PAT)(_|$)|API_?KEY", re.I)
 SECRET_VALUE = re.compile(r"://[^/@\s]*:[^/@\s]+@")  # an address with a password in it
 OWN_NAME = re.compile(r"^(_|PWD|OLDPWD|SHLVL|HOME|USER|PATH|SHELL|TMPDIR|HOSTNAME|(CLAUDE|CODEX|PASEO|AGENTFEST|ANTHROPIC|OPENAI|SSH|GPG|MCP|NIX|HOMEBREW|OFFLOAD).*|.*_(SERVICE|PORT)(_.*)?)$")
@@ -280,7 +280,7 @@ def snapshot(roots, but=(".git",)):
 
 
 def changes(before, roots, loose, since):
-    """What has happened under the roots, and the new files loose in those other folders: a script may have made up their names."""
+    """What has happened under the roots, and the new files loose in those other folders: a script may have made up their names. (Not a tool's temporary ones.)"""
     def is_gone(path):  # rather than in a folder that we may no longer read
         try:
             os.lstat(path)
@@ -297,7 +297,7 @@ def changes(before, roots, loose, since):
         with suppress(OSError), os.scandir(folder) as entries:
             for e in entries:
                 with suppress(OSError):  # (temporary files come and go)
-                    if e.path not in after and LOOSE.fullmatch(e.name) and e.is_file(follow_symlinks=False) and e.stat().st_ctime > since:
+                    if e.path not in after and re.fullmatch(r"[^.].*\.\w{1,7}", e.name) and e.is_file(follow_symlinks=False) and e.stat().st_ctime > since:
                         new[e.path] = state(e.stat())
     new = {p: now for p, now in new.items() if before.get(p) != now}
     return {"new": new, "deleted": [p for p in before if p not in after and within(p, roots) and not within(p, lost) and is_gone(p)]}
@@ -320,7 +320,7 @@ def worker(verb):
 
 
 def prepare(clear, gone):
-    """Makes way for a job. What an earlier one left where this one will write goes, and so does what has been deleted at home since it came here."""
+    """Makes way for a job. What an earlier one left where this one will write goes, and so does what has been deleted at home since it came here. (Or after one: what was lent to it goes.)"""
     for path in clear:
         remove(path)
     for path, what in sorted(gone.items(), reverse=True):  # (a folder comes after what was in it)
@@ -333,11 +333,14 @@ def prepare(clear, gone):
 
 def serve(job):
     """Runs one job for another machine. Our stdin carries the command's input and is its lifeline: when it closes, whoever asked is gone."""
-    line = select.poll()
-    line.register(0, select.POLLHUP | select.POLLRDHUP)
+    def cut(wait=0):
+        """Whether that line is closed, or waits until it is."""
+        line = select.poll()
+        line.register(0, select.POLLHUP | select.POLLRDHUP)
+        return line.poll(wait)
 
     def started(child):
-        threading.Thread(target=lambda: line.poll() and end_all(), daemon=True).start()
+        threading.Thread(target=lambda: cut(None) and end_all(), daemon=True).start()
         threading.Thread(target=feed, args=[child.stdin], daemon=True).start()
 
     def feed(pipe):
@@ -354,17 +357,17 @@ def serve(job):
     watch = [p for p in job["paths"] if not p.endswith("/.git")]
     with suppress(OSError), open("/proc/self/oom_score_adj", "w") as f:
         f.write("1000")  # short of memory, the kernel ends the job, not the machine's way in
-    result = {"code": BUSY, "seconds": 0, "cpu": 0, "began": time.time(), "new": {}, "deleted": [], "secrets": []}
+    result = {"code": BUSY, "seconds": 0, "cpu": 0, "began": time.time(), "new": {}, "deleted": []}
     try:
-        with turn({k: job[k] for k in ("id", "command", "paths", "secrets", "serves")}, gone=lambda: line.poll(0)):
+        with turn({k: job[k] for k in ("id", "command", "paths", "lent", "serves")}, gone=cut):
             before, began = snapshot(watch), time.time()
             code, cpu = run(job["command"], job["cwd"], {**os.environ, **job["env"], "OFFLOAD": "1"}, started)
             seconds = round(time.time() - began)
-            result |= {"code": code, "seconds": seconds, "cpu": cpu, "began": began, **changes(before, watch, job["loose"], began)}
-            result["secrets"] = [p for p in job["secrets"] if p in result["new"]]
+            result = {"code": code, "seconds": seconds, "cpu": cpu, "began": began, **changes(before, watch, job["loose"], began)}
     finally:
-        for path in set(job["secrets"]).difference(*(j["secrets"] for j in running("jobs") + running("waiting"))):
-            remove(path)
+        if cut():  # nobody is left who would take these back
+            for path in set(job["lent"]).difference(*(j["lent"] for j in running("jobs") + running("waiting"))):
+                remove(path)
         write(f"{STATE}/results/{job['id']}", json.dumps(result))
     stamp(job["paths"])
     tidy()
@@ -811,9 +814,9 @@ class Sending:
         known = {p for p, tracked in private.items() if tracked or p in made and made[p][1] == state_of(p)}  # no news over there
         secrets = [p for p in needs.asked if is_secret(p)]  # each goes with all that is in it
         parts = secrets + [p for p in needs.asked if project(p) != p]  # of a project: each goes with what is private in it, but for secrets
-        self.goes = {p for p in private if p in known or within(p, secrets if is_secret(p) else parts)}
-        self.hidden = private.keys() - self.goes
-        self.lent = {p for p in self.goes - known if is_secret(p)}  # for this job only: they are removed there when it ends
+        self.lent = {p for p in private.keys() - known if within(p, secrets if is_secret(p) else parts)}  # for this job only: removed there when it has ended
+        self.hidden = private.keys() - known - self.lent
+        self.shown = private.keys() - self.hidden
 
     def announce(self):
         """What goes for the first time may take a moment, and what does not go may be missed."""
@@ -850,7 +853,7 @@ class Sending:
     def remember(self, came):
         """Takes a note of what a job has made: for the jobs that run beside us, and for the next ones in these folders. And of what we would later take for somebody's own."""
         save(self.to.note(self.id), came)
-        if odd := {p: what for p, what in came.items() if what and (is_secret(p, what) or not within(p, self.needs.all()))}:
+        if odd := {p: what for p, what in came.items() if what and p not in self.lent and (is_secret(p, what) or not within(p, self.needs.all()))}:
             with lock("made-there"):
                 save(MADE_THERE, odd, {p: noted for p, noted in load(MADE_THERE).items() if noted[1] == state_of(p)})
         for root in self.needs.all():
@@ -888,7 +891,7 @@ class Sending:
         if alone := sorted(now.keys() - shared):
             # (the whole list at once: folder by folder, 20,000 files took 5.6 s instead of 1.6 s over a line of 200 ms)
             # The first rule that fits a path counts, for a folder too. (Names come last: they are for what has come since we looked.)
-            named = {"/".join(parts[:n + 1]) for parts in (p.split("/") for p in self.goes) for n, name in enumerate(parts) if looks_secret(name)}
+            named = {"/".join(parts[:n + 1]) for parts in (p.split("/") for p in self.shown) for n, name in enumerate(parts) if looks_secret(name)}
             unnamed = {p for p in self.hidden if not looks_secret(os.path.basename(p))}
             rules = [("+", map(exactly, named)), ("H", map(exactly, unnamed)), ("+", [f"{name}/**" for name in NOT_OURS]), ("+", NOT_SECRET), ("H", SECRET_FILES), ("P", [f"{name}/" for name in REMADE])]
             self.rsync("-r", "--no-inc-recursive", "--delete-before", *alone, to, rules=[f"{what} {p}" for what, patterns in rules for p in patterns])
@@ -920,6 +923,9 @@ class Sending:
             came, removed = self.pull(result)
             for id_ in done:
                 remove(self.mark + id_)
+            if over := self.lent.difference(*(j["paths"] for j in running("lent") if j["id"] != self.id and j["on"] == self.to.host)):
+                with suppress(OSError):  # (else the next job in the project does it)
+                    self.to.call("prepare", {"clear": sorted(over), "gone": {}})
         except OSError as e:
             say(f"lost {self.to.name} on the way: {so_far}. Run it again ({e})")
             return LOST
@@ -930,7 +936,7 @@ class Sending:
         """Runs the command there; its output goes straight to ours."""
         outputs = self.needs.outputs
         job = {"id": self.id, "command": self.command, "cwd": self.cwd, "env": self.env, "serves": bool(self.ports), "paths": sorted(self.needs.all()),
-               "make": sorted({self.cwd} | {d for d in map(os.path.dirname, outputs) if os.path.isdir(d)}), "loose": self.loose, "secrets": sorted(self.lent)}
+               "make": sorted({self.cwd} | {d for d in map(os.path.dirname, outputs) if os.path.isdir(d)}), "loose": self.loose, "lent": sorted(self.lent)}
         with self.forwarded():
             ssh = subprocess.Popen(self.to.ssh(self.to.address, "offload --worker run"), stdin=subprocess.PIPE)
             ssh.stdin.write(json.dumps(job).encode() + b"\n")
@@ -1017,7 +1023,7 @@ class Sending:
                     os.makedirs(path, exist_ok=True)
                 folders.add(path)
         files = {p for p in made if new[p] and accepted(p)}
-        deleted = {p for p in result["deleted"] if comes_back(p) and within(p, needs.all()) and accepted(p) and p not in self.lent}
+        deleted = {p for p in result["deleted"] if comes_back(p) and within(p, needs.all()) and accepted(p) and p not in self.hidden}
         ours |= set(filter(is_ours, files | deleted))
         for path in files - ours:
             if os.path.isdir(path) and not os.path.islink(path):
@@ -1026,9 +1032,8 @@ class Sending:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
         fetch, unread, removed = sorted(p for p in files - ours if os.path.isdir(os.path.dirname(p))), (), 0
         if fetch:  # (by their contents: a build may give every file the same time)
-            how = ("--checksum", "--ignore-missing-args", "--backup", f"--backup-dir={aside}")
             again = iter(("", ".2", ".3"))  # (ours gives way to the first try, and a second one must not put that in the place of ours)
-            unread = self.insist(lambda: self.rsync(*how, f"--suffix={next(again)}", f"{self.to.address}:/", "/", names=fetch))
+            unread = self.insist(lambda: self.rsync("--checksum", "--ignore-missing-args", "--backup", f"--backup-dir={aside}{next(again)}", f"{self.to.address}:/", "/", names=fetch))
         if folders or files:  # (where we have kept ours, or it is gone again, what is there is another one)
             there = {p: (0, 0, *new[p][2:]) for p in files}
             self.remember(dict.fromkeys(folders, ()) | there | {p: now for p in fetch if (now := state_of(p))})
@@ -1042,8 +1047,6 @@ class Sending:
         forget(aside)
         if ours:
             say(f"private, or changed here meanwhile, so yours were kept: {some(sorted(ours))}")
-        if result["secrets"]:
-            say(f"changed on {self.to.name}, but a secret does not come back from there: {some(result['secrets'])}")
         if unread:
             say(f"could not be read on {self.to.name}: {some(unread)}")
         if refused := sorted({p for p in made if new[p]} - ours - set(fetch)):
@@ -1134,6 +1137,7 @@ def send(found, needs, ports, only):
             say(f"runs here: {some(sorted(stays))} must not leave this machine")
             return None
         sending = Sending(job["id"], to, needs, ports)
+        held.enter_context(registered("lent", {**job, "paths": sorted(sending.lent)}))
         sending.announce()
         try:
             sending.push(others)
@@ -1191,7 +1195,7 @@ def main(argv):
             sys.exit(f"offload: {only} does not answer")
         else:
             say("no other machine answers, so it runs here")
-    with turn({"id": uuid.uuid4().hex[:12], "command": argv, "paths": [], "secrets": [], "serves": bool(ports)}, here=True):
+    with turn({"id": uuid.uuid4().hex[:12], "command": argv, "paths": [], "lent": [], "serves": bool(ports)}, here=True):
         os.nice(10)
         return run(argv, cwd, {**os.environ, "OFFLOAD": "1"})[0]
 

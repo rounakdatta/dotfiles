@@ -131,7 +131,7 @@ class Parts(Project):
             offload.tree.cache_clear()
             sending = offload.Sending("1", self.machine(), offload.Needs(["x"], site, [site + extra] if extra else []))
             self.assertEqual(sorted(p[len(site) + 1:] for p in sending.hidden), stay, extra)
-            self.assertEqual(sending.lent, {f"{site}/.env"} if extra == "/.env" else set())
+            self.assertEqual({p[len(site) + 1:] for p in sending.lent}, {"/.env": {".env"}, "/out": {"out/mine.txt"}}.get(extra, set()))
         sending.remember({f"{site}/{name}": offload.state_of(f"{site}/{name}") for name in (".env", "mine.txt", "out/mine.txt")})
         self.write("mine.txt", "2", 0o600, at=site)
         offload.tree.cache_clear()
@@ -365,18 +365,18 @@ class Live(Project):
         self.off("cat mine.template", code=1)
 
     def test_a_secret_that_was_asked_for(self):
-        self.write(".env", "S=1\n")
+        stop = f"/tmp/.stop-{os.path.basename(self.at)}"
+        self.addCleanup(offload.remove, stop)
+        self.write(".env", "S=1\n"), self.write("mine", "1\n", 0o600), self.write("certs.key/one", ""), self.write("certs.key/two.pem", "")
+        beside = self.begin(f"echo begun; until [ -e {stop} ]; do sleep 0.2; done")  # (so that nothing goes from there only because the copy is made the same again)
         first = self.begin("--with", ".env", "echo begun; sleep 6; cat .env")
-        self.assertEqual(self.off("--with", ".env", "cat .env"), "S=1\n")
-        self.assertEqual(self.end(first), "S=1\n", "still there for the first")
-        self.assertEqual(self.read(".env"), "S=1\n", "and still here")
+        self.assertEqual(self.off("--with", ".env", "--with", "mine", "cat .env mine; echo S=2 > .env; echo 2 > mine"), "S=1\n1\n")
+        self.assertEqual((self.read(".env"), self.read("mine"), self.end(first)), ("S=2\n", "2\n", "S=2\n"), "changed here, and for the other one that has it")
         self.assertEqual(self.off("ls -A"), ".git\na.txt\n", "and gone from there")
-        self.assertEqual(self.off("--with", ".env", "echo S=2 > .env; cat .env"), "S=2\n")
-        self.assertRegex(self.notes, "does not come back.*/.env")
-        self.assertEqual(self.read(".env"), "S=1\n")
-        self.write("certs.key/one", ""), self.write("certs.key/two.pem", "")
         self.assertEqual(self.off("--with", "certs.key", "ls certs.key"), "one\ntwo.pem\n", "a secret folder, with all that is in it")
-        self.assertEqual(self.off("find . -path './certs.key/*'"), "")
+        self.assertEqual(self.off(f"touch {stop}; find . -path './certs.key/*'"), "")
+        self.end(beside)
+        self.assertEqual((sorted(os.listdir(self.at)), self.read(".env")), ([".env", ".git", "a.txt", "certs.key", "mine"], "S=2\n"), "and still here")
 
     def test_a_secret_that_git_keeps(self):
         self.write("test/tls.key", "")
