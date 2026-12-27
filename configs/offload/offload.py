@@ -693,19 +693,13 @@ class Machine:
         """Where we keep how something is there, as far as we know."""
         return f"{STATE}/last/{self.host}-{label(name)}"
 
-    def notes(self, since):
-        """Those that jobs of ours have taken since then."""
-        for note in glob.glob(f"{STATE}/last/{self.host}-*"):
-            with suppress(OSError):
-                if os.path.getmtime(note) > since:
-                    yield note
-
     def known(self, since):
         """What has gone there or come from there since then: path -> its state here, or one that nothing here has."""
         known = {}
-        for note in self.notes(since):
-            for path, what in load(note).items():
-                known[path] = max(what, known.get(path, what))
+        for note in glob.glob(f"{STATE}/last/{self.host}-*"):
+            with suppress(OSError):
+                for path, what in load(note).items() if os.path.getmtime(note) > since else ():
+                    known[path] = max(what, known.get(path, what))
         return {path: what for path, (_, what) in known.items()}
 
 
@@ -1111,7 +1105,7 @@ def status():
 
 def in_turn(job):
     """Waits for those before us. Files go and come one job at a time where two have some in common: each builds on what the last one has noted."""
-    while any(j["since"] < job["since"] and j["on"] == job["on"] and any(overlap(p, q) for p in job["paths"] for q in j["paths"]) for j in running("moving")):
+    while any(j["since"] < job["since"] and any(overlap(p, q) for p in job["paths"] for q in j["paths"]) for j in running("moving")):
         time.sleep(0.2)
 
 
@@ -1125,8 +1119,7 @@ def send(found, argv, cwd, needs, ports, only):
             held.enter_context(registered("sent", job))
             moving.enter_context(registered("moving", job))
         in_turn(job)
-        if any(to.notes(needs.began)):
-            tree.cache_clear()  # something has come since we looked
+        tree.cache_clear()  # (much may have changed since we looked)
         sending = Sending(job["id"], to, argv, cwd, needs, ports)
         sending.announce()
         try:
