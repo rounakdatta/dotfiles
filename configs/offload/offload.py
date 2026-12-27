@@ -279,8 +279,7 @@ def serve(job):
 
     for folder in job["make"]:
         os.makedirs(folder, exist_ok=True)
-    for folder in job["folders"]:
-        write(f"{STATE}/copies/{quote(folder, safe='')}", "")
+    stamp(job["folders"])
     with suppress(OSError):  # short of memory, the kernel ends the job, not the machine's way in
         with open("/proc/self/oom_score_adj", "w") as f:
             f.write("800")
@@ -297,19 +296,26 @@ def serve(job):
             with suppress(OSError):
                 os.unlink(path)
         write(f"{STATE}/results/{job['id']}", json.dumps(result))
+    stamp(job["folders"])
     tidy()
     sys.stdout.flush()
     os._exit(0)  # (the feeding thread still waits on stdin)
 
 
+def stamp(folders):
+    """Notes that these copies were in use just now."""
+    for folder in folders:
+        write(f"{STATE}/copies/{quote(folder, safe='')}", "")
+
+
 def tidy():
-    """Drops the copies nobody has used for a while, and the oldest first while the disk is short."""
+    """Drops the copies nobody has used for a while; while the disk is short, for an hour: what changed in one may still be on its way back."""
     in_use = {f for j in running("jobs") + running("waiting") for f in j["folders"]}
-    for stamp in sorted(glob.glob(f"{STATE}/copies/*"), key=os.path.getmtime):
-        folder, idle = unquote(os.path.basename(stamp)), time.time() - os.path.getmtime(stamp)
-        if folder not in in_use and (idle > KEEP_DAYS * 86400 or shutil.disk_usage(HOME).free < 20 << 30):
+    for used in sorted(glob.glob(f"{STATE}/copies/*"), key=os.path.getmtime):
+        folder, idle = unquote(os.path.basename(used)), time.time() - os.path.getmtime(used)
+        if folder not in in_use and idle > (3600 if shutil.disk_usage(HOME).free < 20 << 30 else KEEP_DAYS * 86400):
             shutil.rmtree(folder, ignore_errors=True)
-            os.unlink(stamp)
+            os.unlink(used)
     for result in glob.glob(f"{STATE}/results/*"):  # (of those who went away before they read it)
         if time.time() - os.path.getmtime(result) > 86400:
             os.unlink(result)

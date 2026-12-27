@@ -141,13 +141,15 @@ class Parts(Project):
             self.assertEqual([j["id"] for j in offload.running("jobs")], ["a"])
 
     def test_old_copies_go(self):
-        for name, days in {"old": 5, "new": 1}.items():
+        hours = {"5 days": 120, "a day": 24, "now": 0.1}
+        for name, ago in hours.items():
             folder = os.path.dirname(self.write(f"personal/{name}/x", "", at=self.home))
-            offload.write(stamp := f"{offload.STATE}/copies/{offload.quote(folder, safe='')}", "")
-            os.utime(stamp, (time.time() - days * 86400,) * 2)
-        self.set("shutil", type("", (), {"rmtree": shutil.rmtree, "disk_usage": lambda _: type("", (), {"free": 1 << 40})}))
-        offload.tidy()
-        self.assertEqual([os.path.exists(f"{self.home}/personal/{n}") for n in ("old", "new")], [False, True])
+            offload.stamp([folder])
+            os.utime(f"{offload.STATE}/copies/{offload.quote(folder, safe='')}", (time.time() - ago * 3600,) * 2)
+        for free, left in ((1 << 40, ["a day", "now"]), (1 << 30, ["now"])):  # (one used just now may still be read from)
+            self.set("shutil", type("", (), {"rmtree": shutil.rmtree, "disk_usage": lambda _: type("", (), {"free": free})}))
+            offload.tidy()
+            self.assertEqual([n for n in hours if os.path.exists(f"{self.home}/personal/{n}")], left)
 
 
 @unittest.skipUnless(LIVE, "set LIVE to the command")
