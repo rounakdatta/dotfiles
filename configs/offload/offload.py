@@ -893,8 +893,9 @@ class Sending:
         for p in list(news):  # and the folders above: a job may have put a file in the place of one
             while (p := os.path.dirname(p)) in here and p not in news:
                 news.add(p)
-        before = {p: what for q in shared for p, (_, what) in load(self.to.note(q)).items()}
-        gone = {p: what for p, what in (before | there).items() if within(p, shared) and p not in here and not os.path.lexists(p)}
+        before = {p: what for q in mine for p, (_, what) in load(self.to.note(q)).items()} | there
+        gone = {p: what for p, what in before.items() if within(p, shared) and p not in here and not os.path.lexists(p)}
+        alike = {p for p, what in self.went.items() if before.get(p, what) != what and before[p][2:4] == what[2:4]}
         if (clear := sorted(needs.outputs - shared)) or gone:
             self.to.call("prepare", {"clear": clear, "gone": gone})
         to = f"{self.to.address}:/"
@@ -907,6 +908,8 @@ class Sending:
             self.rsync("-r", "--no-inc-recursive", "--delete-before", *alone, to, rules=[f"{what} {p}" for what, patterns in rules for p in patterns])
         if news:
             self.rsync("--force", "/", to, names=sorted(news))
+        if alike:  # another file than the one that went there, but as long and as old (npm gives all of its files one date): rsync has taken it for the same
+            self.rsync("--checksum", "/", to, names=sorted(alike))
         for path, what in now.items():
             save(self.to.note(path), what)
         warmth(needs.folders, self.to.host)
@@ -1072,9 +1075,10 @@ def forget(newest):
                 total += weigh(folder)
                 if total > 2 << 30 or older(folder, keep):
                     remove(folder)
-        for note in glob.glob(f"{STATE}/last/*") + glob.glob(f"{STATE}/unfinished/*"):
-            if older(note, keep):
-                remove(note)
+        for kind, days in (("last", 10 * KEEP_DAYS), ("unfinished", KEEP_DAYS)):  # (what we know of a copy must outlive it)
+            for note in glob.glob(f"{STATE}/{kind}/*"):
+                if older(note, days * 86400):
+                    remove(note)
 
 
 def some(names):

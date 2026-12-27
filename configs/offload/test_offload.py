@@ -271,8 +271,12 @@ class Parts(Project):
         for name, days in {"old": 4, "a": 1, "b": 0.5, "c": 0.1}.items():
             self.write(f"{offload.STATE}/pulled/{name}/x", "", at="/")
             os.utime(f"{offload.STATE}/pulled/{name}", (time.time() - days * 86400,) * 2)
+        for kind in ("last", "unfinished"):
+            self.write(f"{offload.STATE}/{kind}/note", "", at="/")
+            os.utime(f"{offload.STATE}/{kind}/note", (time.time() - 5 * 86400,) * 2)
         offload.forget(f"{offload.STATE}/pulled/c")
         self.assertEqual(sorted(os.listdir(f"{offload.STATE}/pulled")), ["b", "c"], "the newest 2 GB")
+        self.assertEqual([os.listdir(f"{offload.STATE}/{kind}") for kind in ("last", "unfinished")], [["note"], []], "what we know of a copy there outlives it")
         self.set("weigh", lambda folder: 3 << 30)
         offload.forget(f"{offload.STATE}/pulled/b")
         self.assertEqual(os.listdir(f"{offload.STATE}/pulled"), ["b"], "what was replaced just now stays, however large")
@@ -332,6 +336,15 @@ class Live(Project):
         self.off("echo 5 > a.txt; echo 6 > locked; chmod 0 locked")
         self.assertIn("could not be read", self.notes)
         self.assertEqual(self.read("a.txt"), "5\n", "the others come back all the same")
+
+    def test_another_file_as_long_and_as_old(self):
+        for beside in (None, "sleep 8"):
+            other = beside and self.begin("--on", "red", f"echo begun; {beside}")
+            for text in ("one\n", "two\n"):
+                self.write("alike", text)
+                os.utime(f"{self.at}/alike", (0, 0))
+                self.assertEqual(self.off("--on", "red", "cat alike"), text)
+        self.end(other)
 
     def test_dependencies_stay_there(self):
         self.off("mkdir -p node_modules/x lib/.venv && echo 1 > node_modules/x/i.js && echo 2 > lib/.venv/v && echo 3 > lib/kept")
