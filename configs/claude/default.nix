@@ -644,6 +644,12 @@ let
             type = "http";
             url = "https://mcp-server.zomato.com/mcp";
           };
+          # Zepto's own server, signed in to the same way (`claude mcp login
+          # zepto`, a phone number and a one-time code). Orders are real.
+          zepto = {
+            type = "http";
+            url = "https://mcp.zepto.co.in/mcp";
+          };
           strava = {
             command = "bash";
             args = [
