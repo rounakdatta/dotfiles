@@ -151,7 +151,7 @@
       "claude-code@latest"
       "claude"
       "codex"
-      "codex-app"
+      "chatgpt"
       "antigravity"
       "antigravity-cli" # agy, its terminal agent
       "cap"
