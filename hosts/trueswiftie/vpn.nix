@@ -13,10 +13,13 @@
 # domains (netbird.selfhosted, svc.cluster.local, notprod-*.lyric.tech).
 # Every other name goes to the network's resolver, as before.
 #
-# NetBird itself: Homebrew installs it (software.nix), Lyric's MDM profile
-# pins its settings (lyric-tools tools/netbird/jumpcloud) and `netbird up`
-# signs in with Google. None of that is declared here.
-{ config, lib, pkgs, ... }:
+# NetBird itself: Homebrew installs it (software.nix) and keeps its settings in
+# its own files. On a new Mac, Lyric's netbird-setup.sh signs in the first time
+# (README); a plain `netbird up` would go to NetBird's public cloud. After that,
+# `netbird up` renews the weekly sign-in. Lyric's JumpCloud profile (lyric-tools
+# tools/netbird/jumpcloud) pins the settings on Macs that have it. This one had
+# it for a day, until 2026-12-22.
+{ config, lib, pkgs, user, ... }:
 let
   pinRoutes = pkgs.writeShellApplication {
     name = "tailscale-pin-routes";
@@ -124,6 +127,13 @@ in
       StandardErrorPath = "/var/log/tailscale-pin-routes.log";
     };
   };
+
+  # NetBird's DNS is on by default, but on 2026-12-21 it was found switched off,
+  # and no Lyric name resolved. `netbird up` takes this from the environment, so
+  # it turns DNS back on whenever it connects. While NetBird is connected
+  # nothing changes: run `netbird down` first. This also beats a --disable-dns
+  # flag, so change it here.
+  home-manager.users.${user.username}.home.sessionVariables.NB_DISABLE_DNS = "false";
 
   # tailscaled writes its /etc/resolver files only while its DNS setting is
   # on, so pin that one setting. `tailscale set` changes only what it is
