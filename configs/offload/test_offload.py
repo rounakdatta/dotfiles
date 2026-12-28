@@ -114,8 +114,10 @@ class Parts(Project):
             self.assertEqual((offload.is_broad(p := f"/tmp/claude-1000{path}"), offload.may_go(p)), (broad, goes), p)
 
     def test_secrets(self):
-        names = (".env", ".env.local", ".env-prod", "prod.env", ".env.example", "x.pem", "x.pub", "a.key", "keys.js", "id_rsa", "id_rsa.pub", "env", "node_modules/x/a.pem", ".next/standalone/.env", "a/.env/prod")
-        self.assertEqual([n for n in names if offload.is_secret(n)], [".env", ".env.local", ".env-prod", "prod.env", "x.pem", "a.key", "id_rsa", ".next/standalone/.env", "a/.env/prod"])
+        names = (".env", ".env.local", ".env-prod", "prod.env", ".env.example", "x.pem", "x.pub", "a.key", "keys.js", "id_rsa", "id_rsa.pub", "env", "node_modules/x/a.pem", "chart/templates/secrets.yaml", "chart/secrets.yaml", "chart/templates/.env", ".env/templates/secrets.yaml", ".next/standalone/.env", "a/.env/prod")
+        self.assertEqual([n for n in names if offload.is_secret(n)], [".env", ".env.local", ".env-prod", "prod.env", "x.pem", "a.key", "id_rsa", "chart/secrets.yaml", "chart/templates/.env", ".env/templates/secrets.yaml", ".next/standalone/.env", "a/.env/prod"])
+        self.assertTrue(offload.is_secret("chart/templates/secrets.yaml", offload.state_of(self.write("chart/templates/secrets.yaml", "", 0o600))), "only its owner may read it")
+        shutil.rmtree(f"{self.at}/chart")
         for name in (".env", ".npmrc", "app/[id]/t.pem", "node_modules/x/.env", "b/.env/one"):
             self.write(name, "")
         for name in ("mine.txt", "app/mine.txt", "py/site-packages/x.py"):
@@ -203,8 +205,9 @@ class Parts(Project):
         self.assertTrue(room(stolen=90, idle=0, squeezed=99), "the first job only needs memory")
         self.assertFalse(room(memory=1000))
         self.assertTrue(room(jobs=[(60, False)]))
-        self.assertFalse(room(jobs=[(1, False)]), "one that has just started is not in the figures yet")
-        self.assertFalse(room(jobs=[(60, False)], stolen=60))
+        self.assertEqual([room(jobs=[(age, False)], here=here) for age, here in ((8, False), (12, False), (2, True), (4, True))], [False, True, False, True], "one that has just started is not in the figures yet")
+        self.assertFalse(room(jobs=[(60, False)], squeezed=40))
+        self.assertTrue(room(jobs=[(60, False)], stolen=60, idle=0), "a provider may hold back half of it all day")
         self.assertFalse(room(jobs=[(60, False)] * 4))
         self.assertTrue(room(jobs=[(90, True)] * 4), "servers do not count once they are up")
         self.assertFalse(room(here=True, jobs=[(60, False)], stolen=20))
@@ -212,7 +215,7 @@ class Parts(Project):
     def test_the_choice(self):
         site = f"{self.home}/personal/site"
         choose = lambda *found, paths=(), only=None: offload.choose(list(found), set(paths), only).name
-        idle, busy, full = self.machine("idle"), self.machine("busy", idle=1), self.machine("full", jobs=[(60, False)], stolen=60)
+        idle, busy, full = self.machine("idle"), self.machine("busy", idle=1), self.machine("full", jobs=[(60, False)], squeezed=60)
         self.assertEqual(choose(full, busy, idle), "idle")
         self.assertEqual(choose(full, busy, idle, only="busy"), "busy")
         self.assertEqual(choose(full), "full", "it waits there")
@@ -377,17 +380,19 @@ class Live(Project):
         self.assertEqual(self.off("--with", "MY_TOKEN", "echo $MY_TOKEN", env={"MY_TOKEN": "t"}), "t\n")
         self.write("mine.template", "S=1\n", 0o600)
         self.off("cat mine.template", code=1)
+        self.write("chart/templates/secrets.yaml", ""), self.write("chart/secrets.yaml", "S=1\n"), self.write("my/templates/secrets.yaml", "S=1\n", 0o600)
+        self.assertEqual(self.off("find chart my -type f"), "chart/templates/secrets.yaml\n", "what a chart makes one with is none")
 
     def test_a_secret_that_was_asked_for(self):
         stop = f"/tmp/.stop-{os.path.basename(self.at)}"
         self.addCleanup(offload.remove, stop)
         self.write(".env", "S=1\n"), self.write("mine", "1\n", 0o600), self.write("certs.key/one", ""), self.write("certs.key/two.pem", "")
         beside = self.begin(f"echo begun; until [ -e {stop} ]; do sleep 0.2; done")  # (so that nothing goes from there only because the copy is made the same again)
-        first = self.begin("--with", ".env", "echo begun; sleep 6; cat .env")
+        first = self.begin("--with", ".env", "echo begun; sleep 16; cat .env")  # (the next one starts 10 s after this one)
         self.assertEqual(self.off("--with", ".env", "--with", "mine", "cat .env mine; echo S=2 > .env; echo 2 > mine"), "S=1\n1\n")
         self.assertEqual((self.read(".env"), self.read("mine"), self.end(first)), ("S=2\n", "2\n", "S=2\n"), "changed here, and for the other one that has it")
         self.assertEqual(self.off("ls -A"), ".git\na.txt\n", "and gone from there")
-        first = self.begin("--with", ".env", "echo S=3 > .env; echo begun; sleep 6")
+        first = self.begin("--with", ".env", "echo S=3 > .env; echo begun; sleep 16")
         self.assertEqual((self.off("--with", ".env", "cat .env"), self.end(first), self.read(".env")), ("S=3\n", "", "S=3\n"), "ours does not take the place of what the first one has made of it")
         self.assertEqual((self.off("--with", ".env", "rm .env"), self.read(".env")), ("", "S=3\n"), "nothing there deletes one of these")
         for after in (0.7, 1.4, 2.8):
@@ -404,7 +409,7 @@ class Live(Project):
     def test_a_secret_that_git_keeps(self):
         self.write("test/tls.key", "")
         subprocess.run(["git", "-C", self.at, "add", "."], check=True)
-        first = self.begin("echo begun; sleep 5")
+        first = self.begin("echo begun; sleep 16")
         for asks in (["--with", "test/tls.key"], []):
             self.assertEqual(self.off(*asks, "ls test"), "tls.key\n", "it was never lent")
         self.end(first)
@@ -451,6 +456,8 @@ class Live(Project):
             self.assertEqual(self.off("echo ${OFFLOAD_NAME:-here}", cwd=folder), "here\n")
             self.assertIn("must not leave", self.notes)
             self.assertEqual(self.off(f"ls -d {folder} && echo ${{OFFLOAD_NAME:-here}}"), f"{folder}\nhere\n")
+            self.assertEqual(self.off("--on", "red", "echo ran", cwd=folder, code=1), "", "there, or not at all")
+            self.assertIn("must not leave", self.notes)
 
     def test_side_by_side_on_two_machines(self):
         other = tempfile.mkdtemp(prefix="offload-other-", dir="/tmp")
@@ -491,7 +498,7 @@ class Live(Project):
 
     def test_two_in_one_folder(self):
         self.write("node_modules/x/i.js", "1\n"), self.write("app/.git/HEAD", ""), self.write("app/old", "")
-        first = self.begin("echo made > new; echo changed > a.txt; echo 2 > node_modules/x/i.js; echo 3 > app/deep; echo begun; sleep 9; cat new a.txt node_modules/x/i.js app/deep; echo first > both")
+        first = self.begin("echo made > new; echo changed > a.txt; echo 2 > node_modules/x/i.js; echo 3 > app/deep; echo begun; sleep 20; cat new a.txt node_modules/x/i.js app/deep; echo first > both")
         self.assertEqual(self.off("cat new; echo second > both; rm -f app/old"), "made\n")
         self.assertEqual(self.read("both"), "second\n")
         self.assertEqual(self.off("ls", cwd=f"{self.at}/app"), "deep\n", "one inside the other is the same folder too")
@@ -541,7 +548,7 @@ class Live(Project):
         self.assertEqual(self.off("cat a.txt"), "one\n", "with nobody else at work it is undone")
 
     def test_anothers_temporary_files(self):
-        first = self.begin("echo begun; end=$((SECONDS + 9)); while [ $SECONDS -lt $end ]; do rm -f tmp*; done")
+        first = self.begin("echo begun; end=$((SECONDS + 18)); while [ $SECONDS -lt $end ]; do rm -f tmp*; done")
         self.off("for i in $(seq 3000); do echo > tmp$i; done; echo x > r")
         self.assertEqual(self.read("r"), "x\n")
         self.end(first)
@@ -598,7 +605,7 @@ class Live(Project):
         self.assertEqual(self.off("pgrep -x sleep -a | grep -c 98[567]; pgrep -f 'time.slee[p](985)' | wc -l", code=0), "0\n0\n")
 
     def test_side_by_side(self):
-        jobs = [self.popen(f"cat a.txt > got{i}; sleep 7; echo {i} > r{i}; date +%s") for i in range(3)]
+        jobs = [self.popen(f"cat a.txt > got{i}; sleep 14; echo {i} > r{i}; date +%s") for i in range(3)]
         ends = [p.communicate(timeout=90) for p in jobs]
         self.assertEqual([p.returncode for p in jobs], [0, 0, 0], ends)
         self.assertEqual([self.read(f"r{i}") + self.read(f"got{i}") for i in range(3)], [f"{i}\none\n" for i in range(3)])
