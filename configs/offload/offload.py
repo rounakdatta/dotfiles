@@ -12,8 +12,8 @@
 It sends the git repository you are in (or this folder) and whatever the command names, runs the
 command at the same path on another machine, shows its output as it comes, brings back the files it
 changed, and exits with its code. A background process ends with the command. When no other machine
-answers, or the command needs something that must not leave this one, it runs here. When all are
-full it waits its turn.
+answers, or the command needs something that must not leave this one, it runs here (with --on, not
+at all). When all are full it waits its turn.
 
 These never leave: dot-folders of the home but for ~/.cache/scratch, the folders in keepHere
 (~/.config/offload.json) and other copies of the repositories there. Nor, unless --with names them:
@@ -40,6 +40,7 @@ NOT_OURS = ("node_modules", ".venv", "venv", "site-packages", ".git")  # a tool'
 SECRET_FILES = (".env", ".env.*", ".env-*", "*.env", ".envrc", ".dev.vars", "secrets.json", "secrets.toml", "secrets.y*ml", "*.tfvars", ".npmrc", ".netrc", ".pgpass", ".git-credentials",
                 "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.kdbx", "*.gpg", "id_rsa*", "id_ed25519*", "id_ecdsa*", "credentials.json", "*service-account*.json")
 NOT_SECRET = ("*.example", "*.sample", "*.template", "*.pub")
+IN_A_CHART = "templates/secrets.y*ml"  # Helm's: a template of a secret, not one
 # What people look at or pass on. Nothing that a tool, or an agent, looks for in the folders above its project.
 LOOSE = re.compile(r"[^.].*\.(png|jpe?g|webp|avif|gif|svg|pdf|mp4|webm|mov|mkv|mp3|m4a|ogg|wav|csv|tsv|txt|log|html|docx|xlsx|pptx|zip|tar|gz|tgz|stl|3mf|glb)", re.I)
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|PRIVATE|SESSION|COOKIE|(^|_)(KEY|AUTH|PASS|PW|PAT)(_|$)|API_?KEY", re.I)
@@ -119,14 +120,16 @@ def free_memory():
 
 
 def calm(v, here=False):
-    """Whether the CPU has something left. Here, beside the cluster's control plane, that takes more."""
-    return v["stolen"] < 15 and v["idle"] >= 1.5 if here else v["stolen"] < 45 and v["squeezed"] < 25
+    """Whether one more job would find a CPU. On a worker that is so while our own do not queue for one: what its provider
+    withholds says little, as that can be half of it all day, and is no more when more of us ask. Here, beside the
+    cluster's control plane, it is only so while the provider gives freely."""
+    return v["stolen"] < 15 and v["idle"] >= 1.5 if here else v["squeezed"] < 25
 
 
 def has_room(v, here=False):
     """Whether one more job fits. The first needs only memory, or nothing would run where others keep the CPU busy."""
     jobs = [j for j in v["jobs"] if not j["serves"] or time.time() - j["since"] < 60]  # (a server is mostly idle once it is up)
-    if v["memory"] < SPARE_MB or any(time.time() - j["since"] < 3 for j in jobs):
+    if v["memory"] < SPARE_MB or any(time.time() - j["since"] < (3 if here else 10) for j in jobs):
         return False  # (a job that has only just started does not show in the figures yet)
     return not jobs or (calm(v, here) and len(jobs) < v["cores"])
 
@@ -188,7 +191,8 @@ def turn(job, here=False, gone=lambda: False):
                 sys.exit(BUSY)
             if not told and time.time() - since > 6:
                 v = vitals()
-                say(f"waiting for room: {len(v['jobs'])} running and {v['waiting']} waiting, {v['memory'] / 1024:.1f} GB free, {v['stolen']}% of the CPU withheld by the provider")
+                say(f"waiting for room: {len(v['jobs'])} running and {v['waiting']} waiting, {v['memory'] / 1024:.1f} GB free, " +
+                    (f"{v['stolen']}% of the CPU withheld by the provider" if here else f"short of CPU {v['squeezed']:.0f}% of the time"))
                 told = True
             time.sleep(1)
         entry = registered("jobs", {**job, "since": time.time()})
@@ -523,7 +527,10 @@ def looks_secret(name):
 
 def is_secret(path, what=None):
     """By its name, or by that of a folder it is in. Or by its state: only its owner may read it, and somebody has seen to that."""
-    for name in path.split("/"):
+    names = path.split("/")
+    if fnmatch.fnmatchcase("/".join(names[-2:]), IN_A_CHART):
+        names.pop()
+    for name in names:
         if name in NOT_OURS or looks_secret(name):
             return name not in NOT_OURS
     return bool(what) and not what[4] & 0o077
@@ -903,8 +910,8 @@ class Sending:
             # (the whole list at once: folder by folder, 20,000 files took 5.6 s instead of 1.6 s over a line of 200 ms)
             # The first rule that fits a path counts, for a folder too. (Names come last: they are for what has come since we looked.)
             named = {"/".join(parts[:n + 1]) for parts in (p.split("/") for p in self.shown) for n, name in enumerate(parts) if looks_secret(name)}
-            unnamed = {p for p in self.hidden if not looks_secret(os.path.basename(p))}
-            rules = [("+", map(exactly, named)), ("H", map(exactly, unnamed)), ("+", [f"{name}/**" for name in NOT_OURS]), ("+", NOT_SECRET), ("H", SECRET_FILES), ("P", [f"{name}/" for name in REMADE])]
+            unnamed = {p for p in self.hidden if not is_secret(p)}
+            rules = [("+", map(exactly, named)), ("H", map(exactly, unnamed)), ("+", [f"{name}/**" for name in NOT_OURS]), ("+", [*NOT_SECRET, IN_A_CHART]), ("H", SECRET_FILES), ("P", [f"{name}/" for name in REMADE])]
             self.rsync("-r", "--no-inc-recursive", "--delete-before", *alone, to, rules=[f"{what} {p}" for what, patterns in rules for p in patterns])
         if news:
             self.rsync("--force", "/", to, names=sorted(news))
@@ -1145,8 +1152,8 @@ def send(found, needs, ports, only):
         in_turn(job)
         tree.cache_clear()  # (much may have changed since we looked)
         if stays := Needs(needs.command, needs.cwd, needs.extra).private:
-            say(f"runs here: {some(sorted(stays))} must not leave this machine")
-            return None
+            say(f"{some(sorted(stays))} must not leave this machine" + (", so it runs here" if not only else ""))
+            return LOST if only else None
         sending = Sending(job["id"], to, needs, ports)
         if sending.lent:
             held.callback(sending.take_back)  # (once we are off the register: whoever comes meanwhile sends its own)
@@ -1201,7 +1208,10 @@ def main(argv):
         if GIT_WRITES.search(" ".join(argv)):
             sys.exit("offload: a change to git's history would stay on the other machine. Run git here, and offload the rest")
         if needs.private:
-            say(f"runs here: {some(sorted(needs.private))} must not leave this machine, or is more than one project")
+            why = f"{some(sorted(needs.private))} must not leave this machine, or is more than one project"
+            if only:
+                sys.exit(f"offload: {why}")
+            say(f"runs here: {why}")
         elif found := machines(needs.all()):
             if (code := send(found, needs, ports, only)) is not None:
                 return code
