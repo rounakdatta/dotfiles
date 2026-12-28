@@ -646,9 +646,12 @@ let
           };
           # Zepto's own server, signed in to the same way (`claude mcp login
           # zepto`, a phone number and a one-time code). Orders are real.
+          # The server suggests tools:read alone, and Claude Code asks for no
+          # more by itself; tools:write is for the cart and orders.
           zepto = {
             type = "http";
             url = "https://mcp.zepto.co.in/mcp";
+            oauth.scopes = "tools:read tools:write";
           };
           strava = {
             command = "bash";
