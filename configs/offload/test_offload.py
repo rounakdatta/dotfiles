@@ -246,6 +246,12 @@ class Parts(Project):
             self.write(".cache/offload/jobs/b", '{"id": "b", "since": 0}', at=self.home)
             self.assertEqual([j["id"] for j in offload.running("jobs")], ["a"])
 
+    def test_cpu_of_what_nobody_waited_for(self):
+        burn = "import os, time\nif os.fork() == 0:\n if os.fork() == 0:\n  while time.process_time() < 2: pass\n os._exit(0)\ntime.sleep(4)"
+        run = "import offload, os, sys; print(offload.run(sys.argv[1:], '/', os.environ))"
+        got = subprocess.run([sys.executable, "-Bc", run, sys.executable, "-c", burn], cwd=os.path.dirname(offload.__file__), capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.stdout, "(0, 2)\n", got.stderr)
+
     def test_who_tells_of_a_file(self):
         made, now = self.write("made", ""), time.time()
         for n, id_ in enumerate("abc", 1):
@@ -598,7 +604,7 @@ class Live(Project):
             self.fail("the port never answered")
         p.terminate()
         p.communicate(timeout=30)
-        self.assertEqual(self.off(f"sleep 3; pgrep -f 'http.server --bind 127.0.0.1 {port}' | wc -l"), "1\n", "the server went on without us")  # (1: this very shell)
+        self.assertEqual(self.off(f"sleep 3; pgrep -f 'http.serve[r] --bind 127.0.0.1 {port}' | wc -l"), "0\n", "the server went on without us")
 
     def test_leftovers_end(self):
         self.off("nohup sleep 987 > /dev/null 2>&1 & (setsid sleep 986 &) 2>/dev/null; python3 -c 'import os,time\nif os.fork() == 0:\n os.setsid()\n if os.fork() == 0: time.sleep(985)\n os._exit(0)'; true")
