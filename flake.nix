@@ -63,6 +63,7 @@
             mac-app-util.darwinModules.default
             ./hosts/trueswiftie/configuration.nix
             ./hosts/trueswiftie/software.nix
+            ./hosts/trueswiftie/dmg-apps.nix
             ./hosts/trueswiftie/desktop.nix
             ./hosts/trueswiftie/vpn.nix
             home-manager.darwinModules.home-manager

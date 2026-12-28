@@ -195,4 +195,8 @@
     masApps = { };
 
   };
+
+  # Apps that only come as a DMG: a url, its hash and the developer's Apple
+  # Team ID each. dmg-apps.nix says how they are installed and updated.
+  programs.dmg-apps = { };
 }
