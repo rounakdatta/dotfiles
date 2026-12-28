@@ -604,7 +604,7 @@ class Live(Project):
             self.fail("the port never answered")
         p.terminate()
         p.communicate(timeout=30)
-        self.assertEqual(self.off(f"sleep 3; pgrep -f 'http.server --bind 127.0.0.1 {port}' | wc -l"), "1\n", "the server went on without us")  # (1: this very shell)
+        self.assertEqual(self.off(f"sleep 3; pgrep -f 'http.serve[r] --bind 127.0.0.1 {port}' | wc -l"), "0\n", "the server went on without us")
 
     def test_leftovers_end(self):
         self.off("nohup sleep 987 > /dev/null 2>&1 & (setsid sleep 986 &) 2>/dev/null; python3 -c 'import os,time\nif os.fork() == 0:\n os.setsid()\n if os.fork() == 0: time.sleep(985)\n os._exit(0)'; true")
