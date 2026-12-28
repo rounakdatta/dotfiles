@@ -230,6 +230,17 @@ def end_all(grace=4):
             time.sleep(0.1)
 
 
+def unwaited():
+    """Seconds of CPU of what has ended and came to us (see run). Whoever started it never waited for it, so it is in no other sum: Python's pools are like that."""
+    spent = 0
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        with suppress(OSError):
+            state, parent, *rest = read(f"/proc/{p}/stat").rsplit(")", 1)[1].split()
+            if state == "Z" and int(parent) == os.getpid():
+                spent += sum(map(int, rest[9:13]))  # its own, and of those it did wait for
+    return spent / os.sysconf("SC_CLK_TCK")
+
+
 def run(command, cwd, env, started=None):
     """Runs one command to its end and returns (exit code, seconds of CPU). Whatever it leaves running is ended."""
     ctypes.CDLL(None).prctl(36, 1)  # PR_SET_CHILD_SUBREAPER: a daemon it starts becomes our child, so we find it
@@ -246,7 +257,7 @@ def run(command, cwd, env, started=None):
     finally:
         end_all()
     child.returncode = os.waitstatus_to_exitcode(status)
-    return (child.returncode if child.returncode >= 0 else 128 - child.returncode), round(used.ru_utime + used.ru_stime)
+    return (child.returncode if child.returncode >= 0 else 128 - child.returncode), round(used.ru_utime + used.ru_stime + unwaited())
 
 
 def state(st):

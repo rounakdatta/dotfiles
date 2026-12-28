@@ -246,6 +246,12 @@ class Parts(Project):
             self.write(".cache/offload/jobs/b", '{"id": "b", "since": 0}', at=self.home)
             self.assertEqual([j["id"] for j in offload.running("jobs")], ["a"])
 
+    def test_cpu_of_what_nobody_waited_for(self):
+        burn = "import os, time\nif os.fork() == 0:\n if os.fork() == 0:\n  while time.process_time() < 2: pass\n os._exit(0)\ntime.sleep(4)"
+        run = "import offload, os, sys; print(offload.run(sys.argv[1:], '/', os.environ))"
+        got = subprocess.run([sys.executable, "-Bc", run, sys.executable, "-c", burn], cwd=os.path.dirname(offload.__file__), capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.stdout, "(0, 2)\n", got.stderr)
+
     def test_who_tells_of_a_file(self):
         made, now = self.write("made", ""), time.time()
         for n, id_ in enumerate("abc", 1):
