@@ -837,16 +837,18 @@ in
   # It holds no secrets, only the pass entries' names inside each helper.
   xdg.configFile."agent-mcp/inventory.json".text = builtins.toJSON mcpInventory;
 
-  # Merge global MCP servers into ~/.claude.json, preserving all other state
+  # Merge global MCP servers into ~/.claude.json, preserving all other state.
+  # escapeShellArg, because a server's command can hold quotes of its own
+  # (npxPath's does): jq then refused the value, and the old servers stayed.
   home.activation.mergeGlobalMcpServers = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     CLAUDE_JSON="${config.home.homeDirectory}/.claude.json"
 
     if [ -f "$CLAUDE_JSON" ]; then
-      ${pkgs.jq}/bin/jq --argjson newServers '${builtins.toJSON mcpInventory.global}' \
+      ${pkgs.jq}/bin/jq --argjson newServers ${lib.escapeShellArg (builtins.toJSON mcpInventory.global)} \
         '.mcpServers = $newServers' \
         "$CLAUDE_JSON" > "$CLAUDE_JSON.tmp" && mv "$CLAUDE_JSON.tmp" "$CLAUDE_JSON"
     else
-      echo '{"mcpServers":${builtins.toJSON mcpInventory.global}}' | ${pkgs.jq}/bin/jq '.' > "$CLAUDE_JSON"
+      echo ${lib.escapeShellArg (builtins.toJSON { mcpServers = mcpInventory.global; })} | ${pkgs.jq}/bin/jq '.' > "$CLAUDE_JSON"
     fi
   '';
 
@@ -868,11 +870,11 @@ in
       mkdir -p "$PROJECT_DIR"
 
       if [ -f "$PROJECT_MCP_JSON" ]; then
-        "$JQ_BIN" --argjson newServers '${builtins.toJSON profile.mcpServers}' \
+        "$JQ_BIN" --argjson newServers ${lib.escapeShellArg (builtins.toJSON profile.mcpServers)} \
           '.mcpServers = $newServers' \
           "$PROJECT_MCP_JSON" > "$PROJECT_MCP_JSON.tmp" && mv "$PROJECT_MCP_JSON.tmp" "$PROJECT_MCP_JSON"
       else
-        echo '{"mcpServers":${builtins.toJSON profile.mcpServers}}' | "$JQ_BIN" '.' > "$PROJECT_MCP_JSON"
+        echo ${lib.escapeShellArg (builtins.toJSON { inherit (profile) mcpServers; })} | "$JQ_BIN" '.' > "$PROJECT_MCP_JSON"
       fi
     '') mcpInventory.projectLocal}
   '';
