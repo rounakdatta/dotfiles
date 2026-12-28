@@ -139,7 +139,6 @@
       "google-earth-pro"
       "calibre"
       "hiddenbar"
-      "betterdisplay"
       "obsidian"
       "mongodb-compass"
       "stremio"
@@ -196,7 +195,10 @@
 
   };
 
-  # Apps that only come as a DMG: a url, its hash and the developer's Apple
-  # Team ID each. dmg-apps.nix says how they are installed and updated.
-  programs.dmg-apps = { };
+  # Keep BetterDisplay at 4.0.4 across Homebrew upgrades.
+  programs.dmg-apps."BetterDisplay" = {
+    url = "https://files.catbox.moe/z54x4j.dmg";
+    hash = "sha256-0iH3kTUE6B8ZLxpWZbkQwsgwsZp1v9Ugbm5Vm1bc65A=";
+    teamId = null; # This build has no Apple Developer ID.
+  };
 }

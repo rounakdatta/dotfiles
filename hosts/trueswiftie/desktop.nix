@@ -7,6 +7,10 @@ let
   # The third-party apps in the menu bar. launchd opens them at login, so
   # this list, not each app's own "open at login" toggle, decides what runs.
   menuBarApps = [ "BetterDisplay" "Nextcloud" "Netfluss" ];
+  appPath = app:
+    if builtins.hasAttr app config.programs.dmg-apps
+    then "/Applications/Nix Apps/${app}.app"
+    else "/Applications/${app}.app";
 
   # Login items whose app no longer exists, such as Hammerspoon's once
   # Homebrew has removed the app.
@@ -84,7 +88,7 @@ in
   launchd.user.agents = lib.listToAttrs (map
     (app: lib.nameValuePair (lib.toLower app) {
       serviceConfig = {
-        ProgramArguments = [ "/usr/bin/open" "-g" "-a" "/Applications/${app}.app" ];
+        ProgramArguments = [ "/usr/bin/open" "-g" "-a" (appPath app) ];
         RunAtLoad = true;
       };
     })
@@ -100,7 +104,7 @@ in
   # allowed, or if it times out, that step does nothing.
   system.activationScripts.postActivation.text = lib.mkAfter ''
     ${lib.concatMapStrings (app: ''
-      /usr/bin/pgrep -qif "^/Applications/${app}.app/Contents/MacOS/" ||
+      /usr/bin/pgrep -qif "^${appPath app}/Contents/MacOS/" ||
         launchctl kickstart "gui/$(id -u ${user})/org.nixos.${lib.toLower app}" || true
     '') menuBarApps}
     launchctl asuser "$(id -u ${user})" sudo -u ${user} /usr/bin/osascript ${pruneLoginItems} >/dev/null 2>&1 || true

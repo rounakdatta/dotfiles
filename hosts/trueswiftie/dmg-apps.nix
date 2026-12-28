@@ -1,4 +1,4 @@
-# Apps that only come as a DMG; the list is in software.nix. Each one becomes a
+# Apps installed from a DMG. The list is in software.nix. Each one becomes a
 # Nix package: the image is downloaded by hash, unpacked without mounting it,
 # and its app checked against the developer's signature. nix-darwin then copies
 # the app to /Applications/Nix Apps, and removes it once its entry is gone.
