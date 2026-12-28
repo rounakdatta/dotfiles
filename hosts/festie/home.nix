@@ -473,8 +473,8 @@ in
         ink.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "paseo-ink";
-          rev = "a22a9ffe83989da3c30f7509fabb2fe8d8ecf372"; # v0.1.2: the canvas pane belongs to its chat (paseo-ink#2)
-          hash = "sha256-H8D7HbFs2wFUeQLHi5kE68Fjsdj8aT9MUpGlHzLb/YY=";
+          rev = "25b83d22bb0111bed32bfe45b7f6e7fc672cc34c"; # v0.1.3: a new tab gets the whole width (paseo-ink#3)
+          hash = "sha256-EefcjKbj6nagc2HeqpQVNp88jGoWDXnNs5JcG4hRW6g=";
         };
       };
     };
