@@ -30,11 +30,22 @@ Apply a configuration:
 # NixOS
 sudo nixos-rebuild switch --flake .#ninezeroes
 
-# macOS
-sudo nix run nix-darwin/nix-darwin-25.11#darwin-rebuild -- switch --flake .
+# macOS (name the host: without it, darwin-rebuild looks for the Mac's current name)
+sudo nix run nix-darwin/nix-darwin-25.11#darwin-rebuild -- switch --flake .#trueswiftie
 
 # the festie container (no system to rebuild, just activate the home profile)
 nix run home-manager/master -- switch --flake .#festie
+```
+
+On a new Mac, both VPNs need a sign-in once, in a new terminal after the first switch:
+
+```bash
+# Tailscale, for the homelab
+tailscale login
+
+# NetBird, for Lyric (needs `gh auth login` first)
+gh api 'repos/lyric-tech/lyric-tools/contents/tools/netbird/netbird-setup.sh?ref=main' -H 'Accept: application/vnd.github.raw' > /tmp/netbird-setup.sh
+bash /tmp/netbird-setup.sh mac
 ```
 
 ## What else
