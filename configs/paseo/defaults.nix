@@ -10,12 +10,11 @@ lib.mkIf config.programs.paseo.enable {
     # own thinking level. additionalModels updates Paseo's built-in entry in
     # place (the context window and everything else not named here survive),
     # but a model's thinkingOptions replace its list wholesale, so this is the
-    # full list Paseo 0.10.2 ships for Opus 5.5 with the default moved from
+    # full list Paseo 0.22.4 ships for both models with the default moved from
     # Medium to Max. Re-check it when Paseo adds a level.
     #
-    # Paseo 0.21.5 does not know Opus 5.6 (Claude Code 2.1.354 and later; the
-    # chart pins it), so its entry is added here whole; Opus 5.5 stays one pick
-    # away. Drop the 5.6 entry's fields Paseo ships once its list has 5.6.
+    # Opus 5.6 is Paseo's own default since 0.22.3, on Claude Code 2.1.354 and
+    # later (the chart pins both); Opus 5.5 stays one pick away.
     #
     # The other half of "max + bypass" cannot be said in config: Paseo
     # hardcodes Claude's default mode to Auto. On festie, agentfest's
@@ -25,7 +24,6 @@ lib.mkIf config.programs.paseo.enable {
       {
         id = "claude-opus-5-6";
         label = "Opus 5.6";
-        description = "Opus 5.6 · Latest release";
         isDefault = true;
         thinkingOptions = [
           { id = "low"; label = "Low"; }
@@ -39,7 +37,6 @@ lib.mkIf config.programs.paseo.enable {
       {
         id = "claude-opus-5-5";
         label = "Opus 5.5";
-        description = "Opus 5.5 · Previous release";
         thinkingOptions = [
           { id = "low"; label = "Low"; }
           { id = "medium"; label = "Medium"; }

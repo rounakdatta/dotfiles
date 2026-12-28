@@ -3,8 +3,9 @@
 # veans — the Vikunja CLI, plus the two pieces of glue that make it usable by an
 # agent on this box.
 #
-# Upstream ships veans as a subdirectory of the Vikunja monorepo with no tagged
-# release, so this builds it from a pinned commit rather than tracking a version.
+# Upstream ships veans as a subdirectory of the Vikunja monorepo, tagged only with
+# the server. So this builds it from the release the homelab's Vikunja runs: bump
+# the two together.
 #
 # Three things are deliberately NOT left to the caller:
 #
@@ -30,33 +31,21 @@ let
 
   veans = pkgs.buildGoModule (finalAttrs: {
     pname = "veans";
-    version = "0-unstable-2026-08-22";
+    version = "2.8.0";
 
     src = pkgs.fetchFromGitHub {
       owner = "go-vikunja";
       repo = "vikunja";
-      rev = "762dc4ebe6f3fbff15d90a0a119f0c6a4720e033";
+      rev = "6e788bf87cebe50e2b8d034b213fcf94ae5449ee"; # v2.8.0, the release the server runs
       # The monorepo carries the whole API + frontend; veans is a few hundred KB
       # of it. Without this the image pays for a checkout it never compiles.
       sparseCheckout = [ "veans" ];
-      hash = "sha256-GE8qRBdXgF/CrUANgvfEgbahphrGynf/gVHRQIQ3DGY=";
+      hash = "sha256-uFvUIqvmb99wtZnzvj/0XSCbTQw0Ruhhf6vcgmKTqtc=";
     };
 
     modRoot = "veans";
-    vendorHash = "sha256-ac2M7wNlOn6ku8sn/rZmPCSGPodw88ufR8tr1lh54II=";
+    vendorHash = "sha256-cCRPfJDZXIlufMg3SkqtI7Hb5Dphu2Eofxuls3eSS+Q=";
     subPackages = [ "cmd/veans" ];
-
-    # nixpkgs pins Go 1.26 and Nix builds have no network, so GOTOOLCHAIN cannot
-    # fetch the 1.27.0 that go.mod asks for — buildGoModule sets GOTOOLCHAIN=local
-    # for exactly that reason. Nothing in veans actually uses 1.27 language
-    # features (verified by building it under 1.26 with GOTOOLCHAIN=local), so the
-    # directive is a floor rather than a requirement. Relaxing it is much cheaper
-    # than carrying a second Go toolchain in the closure. Revisit when nixpkgs
-    # catches up: drop this and the build should be unchanged.
-    postPatch = ''
-      substituteInPlace veans/go.mod \
-        --replace-fail 'go 1.27.0' 'go ${lib.versions.majorMinor pkgs.go.version}.0'
-    '';
 
     ldflags = [
       "-s"

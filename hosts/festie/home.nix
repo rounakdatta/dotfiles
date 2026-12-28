@@ -1,18 +1,6 @@
 { config, pkgs, user, ... }:
 
 let
-  # Antigravity's CLI (`agy`), for Paseo's built-in Antigravity provider, which
-  # needs 1.1.15 or newer. nixpkgs at this pin has 1.4.8; this is the same
-  # Google release binary at 1.5.2. `agy` updates itself in the background, but
-  # it cannot write to the store, so the version here is the one that runs.
-  antigravity-cli = pkgs.antigravity-cli.overrideAttrs {
-    version = "1.5.2";
-    src = pkgs.fetchurl {
-      url = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.2-6638575329083392/linux-x64/cli_linux_x64.tar.gz";
-      hash = "sha512-M3ELzotyAXy6KQYN6IX0nFpaGI0TF0olHNmACyVFSLE8hbuyUXV9/rFoO3gcjcIsd5E4jdk5PxA889ItSHu3OA==";
-    };
-  };
-
   # Google Chrome with fonts it can find. The image ships no /etc/fonts and
   # nixpkgs' fontconfig looks nowhere else, so Chrome fell back to one font and
   # crashed outright on some pages (Gmail, blog.boidu.dev: "FATAL:
@@ -54,10 +42,10 @@ let
   # through the image's FHS loader, like Claude Code's native binary.
   opencode = pkgs.stdenvNoCC.mkDerivation rec {
     pname = "opencode";
-    version = "2.2.6";
+    version = "2.6.7";
     src = pkgs.fetchurl {
       url = "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-x64.tar.gz";
-      hash = "sha256-CLsh1jJs50DZHM5+voimU2kz9uHjA1O5GgawHyXaMGw=";
+      hash = "sha256-Uoyo8x4SYKwS46GJgidjf+xSVP0ChvC1bb50C4uochc=";
     };
     sourceRoot = ".";
     dontFixup = true;
@@ -301,7 +289,7 @@ in
       # create-missing-bitwarden-secrets-manually skill logs in with the API key
       # kept in pass). festie had it only as a hand install in ~/.npm-global,
       # which is exactly what a rebuilt machine does not get back.
-      "@bitwarden/cli@2026.10.1"
+      "@bitwarden/cli@2026.11.2"
     ];
 
     # Codeman is this machine's UI, and the cases it offers are the working
@@ -362,7 +350,7 @@ in
         # `acp` is part of it: since 0.17 Paseo speaks ACP to agy, and an
         # override replaces its whole default command, ["agy" "acp"]. Plain agy
         # never answers, and the provider shows as an error.
-        agents.providers.antigravity.command = [ "${antigravity-cli}/bin/agy" "acp" ];
+        agents.providers.antigravity.command = [ "${pkgs.antigravity-cli}/bin/agy" "acp" ];
 
         # A chat cut off mid-turn by a restart, a crash or a reboot carries on
         # by itself: Paseo's own restart recovery sends it this prompt once the
@@ -544,7 +532,7 @@ in
     # Lyric's aha CLI and its skills; see configs/aha. Bump `rev` to update.
     lyric-aha = {
       enable = true;
-      rev = "7c97675ac5077e80eda689a984e82290ae82457d";
+      rev = "80951694da306d4966ff258ec68a767658fc708d";
     };
   };
 }
