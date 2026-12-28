@@ -95,8 +95,8 @@ in
         src = pkgs.fetchFromGitHub {
           owner = "jorgebucaran";
           repo = "nvm.fish";
-          rev = "c69e5d1017b21bcfca8f42c93c7e89fff6141a8a";
-          sha256 = "LV5NiHfg4JOrcjW7hAasUSukT43UBNXGPi1oZWPbnCA=";
+          rev = "0e0b21d0b4249ca2b5890d2a2d5b1a14256555eb"; # 3.1.0
+          sha256 = "kZeMx1hWuH9aH/+lSjWGCXlEYNxFZGDesowN0So3Og8=";
         };
       }
     ];

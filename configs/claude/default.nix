@@ -654,7 +654,7 @@ let
                   STRAVA_CLIENT_SECRET="$(pass show api-keys/strava-client-secret)" \
                   STRAVA_ACCESS_TOKEN="$(pass show api-keys/strava-access-token)" \
                   STRAVA_REFRESH_TOKEN="$(pass show api-keys/strava-refresh-token)" \
-                  ${npxPath "@r-huijts/strava-mcp-server@1.2.1" "strava-mcp-server"}
+                  ${npxPath "@r-huijts/strava-mcp-server@1.5.0" "strava-mcp-server"}
               ''
             ];
           };
@@ -664,7 +664,7 @@ let
               "-c"
               ''
                 exec env HEVY_API_KEY="$(pass show api-keys/hevy)" \
-                  ${npxPath "hevy-mcp@6.1.4" "hevy-mcp"}
+                  ${npxPath "hevy-mcp@6.2.7" "hevy-mcp"}
               ''
             ];
           };
