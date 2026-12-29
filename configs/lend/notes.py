@@ -14,7 +14,10 @@ import glob, os, subprocess, sys, tempfile, time
 LIVE = os.path.expanduser("~/.claude/projects")
 KEPT = os.path.expanduser(os.environ.get("LEND_KEPT", "~/.local/share/lend"))
 FOLDERS = ("-personal", "-work")  # those of my projects; the rest are experiments
-ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
+# (What comes from the other side is text, never a link to a file here or a program to run.)
+SAFE = {"core.symlinks": "false", "core.hooksPath": "/dev/null", "submodule.recurse": "false", "transfer.fsckObjects": "true"}
+ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_COUNT": str(len(SAFE)),
+       **{f"GIT_CONFIG_{x}_{i}": kv[x == "VALUE"] for i, kv in enumerate(SAFE.items()) for x in ("KEY", "VALUE")},
        **{f"GIT_{who}_{what}": v for who in ("AUTHOR", "COMMITTER") for what, v in (("NAME", "notes"), ("EMAIL", "notes@example.com"))}}
 
 
@@ -24,7 +27,7 @@ def git(folder, *args, **kw):
 
 def text(path):
     try:
-        with open(path, encoding="utf8", newline="") as f:
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf8", newline="") as f:
             return f.read()
     except FileNotFoundError:
         return None
@@ -102,7 +105,7 @@ class Notes:
         self.newest, self.changed = "", True  # the copy's newest commit, and whether it misses something
 
     def names(self, folder):
-        return {f for f in os.listdir(folder) if f.endswith(".md") and not f.startswith(".")}
+        return {f.name for f in os.scandir(folder) if f.name.endswith(".md") and f.name[0] != "." and f.is_file(follow_symlinks=False)}
 
     def exchange(self):
         """The live folder and the copy take each other's changes."""

@@ -11,7 +11,9 @@ For as long as it stands, the other one has (borrow.py is its side):
     many different ones an hour. Every question is written down here.
   - the browsers this computer is signed in with, to work in web pages (browser.py). Cookies stay here.
   - the private sites, whose address is that of LEND_DOOR, and the services in LEND_SERVICES.
-Nothing there can open anything here by itself: hanging up ends all of it.
+Nothing there can open anything here by itself: hanging up ends all of it. And nothing comes back from
+there but what was asked for, and the notes on work: the others go there and never return, because
+the chats here do what their notes say.
 
 Without LEND_TO there is nobody to lend to; `lend run` then only keeps the copies of the notes, which
 the nightly backup takes along.
@@ -21,7 +23,7 @@ import collections, fcntl, fnmatch, json, os, re, shlex, signal, socket, sockets
 import browser, notes
 
 HOME = os.path.expanduser("~")
-CONFIG = {"neverEntry": "lend/never", "anHour": 30, "every": 15, "browsers": {}}
+CONFIG = {"neverEntry": "lend/never", "anHour": 30, "every": 15, "browsers": {}, "bothWays": ["-work"]}
 try:
     with open(f"{HOME}/.config/lend.json") as f:
         CONFIG |= json.load(f)
@@ -30,6 +32,7 @@ except FileNotFoundError:
 TO = os.environ.get("LEND_TO", "")  # user@address:port
 RUN = os.environ.get("LEND_RUN", f"{HOME}/.cache/lend")  # sockets, and what the other side must not need after a restart
 AWAY = os.environ.get("LEND_AWAY", "/home/rounak/.cache/lend")  # the same folder over there
+AWAY_KEPT = "/home/rounak/.local/share/lend"  # and there, the notes' copies
 LOG = f"{notes.KEPT}/asked.log"
 
 
@@ -267,15 +270,19 @@ class NotesThere:
 
     def sync(self, mine):
         there = self.ask("take")
+        root = HOME.replace("/", "-")
         for name in sorted(set(mine) | set(there)):
+            both = any(name == root + x or name.startswith(root + x + "-") for x in CONFIG["bothWays"])
             if name not in mine:
+                if not both:
+                    continue
                 mine[name] = notes.notes(name)
             here = mine[name].take()
-            if here and here == there.get(name) == self.same.get(name):
+            if here and here == self.same.get(name) and (not both or here == there.get(name)):
                 continue
-            url = f"{self.url}{notes.KEPT}/notes/{name}/copy"
+            url = f"{self.url}{AWAY_KEPT}/notes/{name}/copy"
             run = lambda *a: subprocess.run(["git", "-C", mine[name].copy, *a], capture_output=True, text=True, env=self.env, timeout=120)
-            if there.get(name):
+            if both and there.get(name):
                 got = run("fetch", "-q", url, "+main:refs/remotes/away")
                 if got.returncode:
                     raise ConnectionError(got.stderr.strip()[-200:])
@@ -287,7 +294,7 @@ class NotesThere:
             got = run("push", "-q", url, "+main:refs/heads/from-home")
             if got.returncode:
                 raise ConnectionError(got.stderr.strip()[-200:])
-            if self.ask("merge", name).get(name) == here:
+            if self.ask("merge", name).get(name) == here or not both:
                 self.same[name] = here
 
 
@@ -309,14 +316,17 @@ def run():
     only = open(f"{RUN}/lock", "w")
     fcntl.flock(only, fcntl.LOCK_EX)  # one at a time; the next waits for its turn
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    mine, wait = {n: notes.notes(n) for n in notes.folders()}, 2
+    mine, wait = {}, 2
+
+    def all_mine():
+        mine.update({n: notes.notes(n) for n in notes.folders() if n not in mine})
+        return mine
+
     if not TO:
         log("nobody to lend to: only keeping the copies of the notes")
         while True:
-            for n in notes.folders():
-                mine.setdefault(n, None)
-                mine[n] = mine[n] or notes.notes(n)
-                mine[n].take()
+            for n in all_mine().values():
+                n.take()
             write_status(kept=time.time())
             time.sleep(60)
     connection = Connection()
@@ -327,7 +337,7 @@ def run():
         p = connection.open()
         if p is None:
             write_status(up=False, trouble=connection.trouble())
-            for n in mine.values():  # meanwhile the copies go on
+            for n in all_mine().values():  # meanwhile the copies go on
                 n.take()
             time.sleep(wait)
             wait = min(wait * 2, 60)
@@ -339,7 +349,7 @@ def run():
             connection.tell()
             there = NotesThere(connection)
             while p.poll() is None:
-                there.sync(mine)
+                there.sync(all_mine())
                 write_status(same=time.time())
                 time.sleep(CONFIG["every"])
         except (ConnectionError, OSError, ValueError, subprocess.SubprocessError) as e:

@@ -2,7 +2,7 @@
 
 Nothing may be lost, nothing deleted may come back, and both must end up the same.
 """
-import collections, os, random, re, shutil, sys, tempfile, threading, time
+import collections, os, random, re, shutil, subprocess, sys, tempfile, threading, time
 
 import notes
 
@@ -138,6 +138,26 @@ assert a == b, "the two sides differ"
 assert not lost, sorted(lost)[:9]
 assert not back, back
 assert not any("<<<<" in x or ">>>>" in x for x in a.values()), "conflict marks"
+
+# A note that is really a link to a file on this computer, or a folder, brings nothing out of it.
+with open(f"{T}/private", "w") as f:
+    f.write("PRIVATE\n")
+os.symlink(f"{T}/private", f"{away.copy}/link.md")
+os.symlink(f"{T}/private", f"{away.live}/live-link.md")
+os.makedirs(f"{away.copy}/folder.md")
+with open(f"{away.copy}/folder.md/x.md", "w") as f:
+    f.write("x\n")
+bare = {k: v for k, v in notes.ENV.items() if not k.startswith("GIT_CONFIG_")}
+for do in (["add", "-A"], ["commit", "-qm", "links"]):
+    subprocess.run(["git", "-C", away.copy, *do], env=bare, check=True)
+assert "120000" in subprocess.run(["git", "-C", away.copy, "ls-tree", "HEAD", "link.md"], capture_output=True, text=True).stdout
+git(home, "fetch", "-q", away.copy, "+main:refs/remotes/away")
+home.merge("refs/remotes/away")
+sync(), sync()
+assert os.path.exists(f"{home.copy}/link.md") and not any("PRIVATE" in (x or "") for s in (home, away) for x in everything(s).values())
+[os.remove(f"{s.live}/link.md") for s in (home, away) if os.path.exists(f"{s.live}/link.md")]
+os.remove(f"{away.live}/live-link.md")
+sync(), sync()
 
 # After a restart it still knows what was deleted here and what was added there.
 os.remove(f"{home.live}/old5.md")
