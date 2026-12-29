@@ -232,8 +232,8 @@ class Borrowed:
             raise PermissionError("answers carry cookies")
         if method == "Target.getTargets":
             self.lists.add(number)
-        elif method == "Target.createTarget":  # (a window of its own: a tab behind another one stands still)
-            q["params"] = {k: v for k, v in params.items() if k in ("url", "width", "height")} | {"newWindow": True}
+        elif method == "Target.createTarget":  # (a window of its own, which no tab opened here gets into: a tab behind another one stands still)
+            q["params"] = {k: v for k, v in params.items() if k in ("url", "width", "height")} | {"newWindow": True, "background": True}
             self.opening.add(number)
         elif method == "DOM.setFileInputFiles":
             params["files"] = [self.fetch(x) for x in params["files"]]

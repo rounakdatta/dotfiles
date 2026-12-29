@@ -138,17 +138,18 @@ def door():
 
 
 def serve_browser(which, path, connection):
-    b, tabs = CONFIG["browsers"][which], browser.Tabs()
+    b, tabs, starting = CONFIG["browsers"][which], browser.Tabs(), threading.Lock()
     profile = os.path.expanduser(b["profile"])
 
     class Relay(socketserver.BaseRequestHandler):
         def handle(self):
             try:
-                port = browser.running(profile, browser.flags(door()))
-                if port is None:
-                    log("starting the browser", which)
-                    subprocess.run(b["start"], shell=True, capture_output=True, timeout=90)
+                with starting:
                     port = browser.running(profile, browser.flags(door()))
+                    if port is None:
+                        log("starting the browser", which)
+                        subprocess.run(b["start"], shell=True, capture_output=True, timeout=90)
+                        port = browser.running(profile, browser.flags(door()))
                 if port is None:
                     raise ConnectionError("it does not start")
                 browser.Borrowed(self.request, port, tabs, connection.bring, connection.send, lambda x: log(f"browser {which}:", x)).serve()
