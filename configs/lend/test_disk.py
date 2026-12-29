@@ -1,0 +1,130 @@
+"""python3 test_disk.py: when home sends the key of the other computer's disk, and when it doesn't."""
+import http.server, json, os, subprocess, sys, tempfile, threading, urllib.parse
+
+T = tempfile.mkdtemp()
+os.makedirs(f"{T}/bin")
+KEY = "THE-KEY"
+ENTRIES = {"lend/disk": f"{KEY}\nto: root@192.0.2.1:22\nhost key: ssh-ed25519 AAAA\nmachine: 7\nevents: lend/events\n", "lend/events": "TOKEN\n"}
+EVENTS, SAW = [], []
+STATE = f"{T}/state"
+
+# The other computer: says how it stands, and keeps what it was sent.
+with open(f"{T}/bin/ssh", "w") as f:
+    f.write(f'''#!/usr/bin/env bash
+state=$(cat {STATE})
+[ "$state" = off ] && {{ echo "Connection timed out" >&2; exit 255; }}
+sent=$(cat)
+printf '%s' "$sent" >> {T}/sent
+[ "${{*: -1}}" = open ] && [ "$sent" = {KEY} ] && echo open > {STATE}
+cat {STATE}
+''')
+os.chmod(f"{T}/bin/ssh", 0o755)
+os.environ["PATH"] = f"{T}/bin:{os.environ['PATH']}"
+
+
+class Log(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        want = json.loads(self.headers["X-Filter"])
+        SAW.append(want)
+        ok = self.headers["Authorization"] == "Bearer TOKEN"
+        found = [e for e in reversed(EVENTS) if e["id"] > want["id"]["+gt"]]
+        page, size = int(q["page"][0]), 2  # (few on a page, so that there are several)
+        body = json.dumps({"data": found[(page - 1) * size:page * size], "pages": max(1, -(-len(found) // size))} if ok else {"errors": []}).encode()
+        self.send_response(200 if ok else 401)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Log)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+os.environ["LEND_EVENTS"] = f"http://127.0.0.1:{server.server_port}/events"
+sys.dont_write_bytecode = True
+import disk
+
+
+def store(what, name):
+    body = ENTRIES.get(name)
+    return subprocess.CompletedProcess([], 0 if body else 1, (body or "").encode(), b"")
+
+
+d = disk.Disk("lend/disk", store, T, T)
+bad = []
+
+
+def event(who, what):
+    EVENTS.append({"id": len(EVENTS) + 1, "username": who, "action": what, "created": f"2026-12-29T00:00:{len(EVENTS):02}"})
+
+
+def tries(**kw):
+    """(how it stands, was the key sent)"""
+    open(f"{T}/sent", "w").close()
+    try:
+        said = d.open(**kw)
+    except disk.Closed as e:
+        said = f"CLOSED {e}"
+    with open(f"{T}/sent") as f:
+        return said, KEY in f.read()
+
+
+def check(what, right, *saw):
+    print("ok  " if right else "BAD ", what, "" if right else saw)
+    right or bad.append(what)
+
+
+def locked(state="locked"):
+    with open(STATE, "w") as f:
+        f.write(state + "\n")
+
+
+locked()
+event("me", "linode_create"), event("me", "linode_boot"), event("Linode", "lassie_reboot")
+said, sent = tries()
+check("the first time I am asked", "me: linode_create" in said and "me: linode_boot" in said and "Linode:" not in said and not sent, said, sent)
+check("it was me", tries(it_was_me=True) == ("open", True))
+check("open already: nothing is sent", tries() == ("open", False))
+locked()
+check("nothing in the log", tries() == ("open", True))
+locked(), event("Linode", "lassie_reboot"), event("Linode", "host_reboot"), event("Linode", "linode_migrate")
+check("only the provider's own", tries() == ("open", True))
+locked("off")
+said, sent = tries()
+check("not there at all", "no answer (Connection timed out)" == said and not sent, said)
+locked(), event("other", "linode_rescue"), event("Linode", "lassie_reboot"), event("Linode", "lassie_reboot")
+for i in (1, 2):
+    said, sent = tries()
+    check(f"somebody else, asked for the {i}. time", said.count("other: linode_rescue") == 1 and not sent, said, sent)
+del EVENTS[:]
+EVENTS.append({"id": 99, "username": "Linode", "action": "lassie_reboot", "created": "2027-04-01T00:00:00"})
+said, sent = tries()
+check("still, when the log has forgotten it", "other: linode_rescue" in said and not sent, said)
+check("until I say so", tries(it_was_me=True) == ("open", True))
+EVENTS.append({"id": 100, "username": "me", "action": "linode_update", "created": "2027-04-02T00:00:00"})
+check("seen while it is open", d.look() == ["2027-04-02 00:00:00 me: linode_update"], d.known())
+check("and said to be mine while it is open", tries(it_was_me=True) == ("open", False) and d.look() == [])
+locked()
+check("then it opens by itself again", tries() == ("open", True))
+locked()
+EVENTS.append({"id": 101, "username": None, "action": "linode_config_update", "created": "2027-04-03T00:00:00"})
+said, sent = tries()
+check("an event without a name", "linode_config_update" in said and not sent, said)
+tries(it_was_me=True), locked()
+for name, was in list(ENTRIES.items()):
+    ENTRIES[name] = ""
+    said, sent = tries()
+    check(f"locked passwords ({name})", "festie-unlock" in said and not sent, said)
+    ENTRIES[name] = was
+ENTRIES["lend/events"] = "OLD\n"
+said, sent = tries()
+check("a token that has ended", "can't be read (401)" in said and not sent, said)
+ENTRIES["lend/events"] = "TOKEN\n"
+server.shutdown(), server.server_close()
+said, sent = tries()
+check("no log to read", "can't be read" in said and not sent, said)
+check("asks about this machine only", all(w["entity.id"] == 7 and w["entity.type"] == "linode" for w in SAW))
+check("the key is written down nowhere", subprocess.run(["grep", "-rl", KEY, T, "--exclude=sent", "--exclude-dir=bin"], capture_output=True).stdout == b"")
+sys.exit(f"{len(bad)} wrong" if bad else print("all right"))

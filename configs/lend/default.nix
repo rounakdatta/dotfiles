@@ -9,7 +9,7 @@ let
   cfg = config.programs.lend;
 
   lend = pkgs.runCommand "lend" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-    install -m 644 -Dt $out/lib/lend ${./.}/{lend,browser,notes}.py
+    install -m 644 -Dt $out/lib/lend ${./.}/{lend,browser,disk,notes}.py
     makeWrapper ${pkgs.python3}/bin/python3 $out/bin/lend --add-flags "-B $out/lib/lend/lend.py" \
       --prefix PATH : ${lib.makeBinPath [ config.programs.password-store.package pkgs.git pkgs.openssh ]}
     makeWrapper $out/bin/lend $out/bin/lent-chrome --add-flags chrome
@@ -26,6 +26,12 @@ in
   options.programs = {
     lend = {
       enable = lib.mkEnableOption "lending this computer's passwords and browsers to another one of mine";
+
+      disk = lib.mkOption {
+        default = "";
+        type = lib.types.str;
+        description = "The entry with the key of the other one's disk, and what disk.py wants to know beside it.";
+      };
 
       browsers = lib.mkOption {
         default = { };
@@ -45,7 +51,7 @@ in
   config = lib.mkMerge [
     (lib.mkIf cfg.enable {
       home.packages = [ lend ];
-      xdg.configFile."lend.json".text = builtins.toJSON { inherit (cfg) browsers; };
+      xdg.configFile."lend.json".text = builtins.toJSON { inherit (cfg) browsers disk; };
     })
 
     (lib.mkIf config.programs.borrow.enable {

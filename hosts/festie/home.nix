@@ -517,6 +517,7 @@ in
     # this one is connected to it. Nobody is called until homelab.setup says whom.
     lend = {
       enable = true;
+      disk = "lend/disk";
       browsers =
         let
           ab = "~/personal/agent-smith/lyric-automate-mic-doctor-refresh/scripts/ab tab list";

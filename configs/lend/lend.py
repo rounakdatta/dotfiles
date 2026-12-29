@@ -4,11 +4,12 @@
   lend run          keeps it up, and the notes on both sides the same (the agentfest image starts this)
   lend status       is it up, when were the notes last the same, which passwords were asked for
   lend ssh [CMD…]   a shell or one command over there
+  lend open         opens its disk, which is locked after every start; `run` does it by itself when it may (disk.py)
   lend chrome …     Chrome, so that it may be lent (`lent-chrome`, which starts the browsers below)
 
 For as long as it stands, the other one has (borrow.py is its side):
-  - passwords, one at a time and by name. Never those listed in the entry lend/never, nor more than so
-    many different ones an hour. Every question is written down here.
+  - passwords, one at a time and by name. Never those listed in the entry lend/never or lend's own, nor
+    more than so many different ones an hour. Every question is written down here.
   - the browsers this computer is signed in with, to work in web pages (browser.py). Cookies stay here.
   - the private sites, whose address is that of LEND_DOOR, and the services in LEND_SERVICES.
 Nothing there can open anything here by itself: hanging up ends all of it. And nothing comes back from
@@ -20,10 +21,10 @@ the nightly backup takes along.
 """
 import collections, fcntl, fnmatch, json, os, re, shlex, signal, socket, socketserver, subprocess, sys, threading, time
 
-import browser, notes
+import browser, disk, notes
 
 HOME = os.path.expanduser("~")
-CONFIG = {"neverEntry": "lend/never", "anHour": 30, "every": 15, "browsers": {}, "bothWays": ["-work"]}
+CONFIG = {"neverEntry": "lend/never", "disk": "", "anHour": 30, "every": 15, "browsers": {}, "bothWays": ["-work"]}
 try:
     with open(f"{HOME}/.config/lend.json") as f:
         CONFIG |= json.load(f)
@@ -61,7 +62,7 @@ class Lender:
         got = self.store("show", CONFIG["neverEntry"])
         if got.returncode:
             raise PermissionError("home's passwords are locked, or its list of those to keep is gone. Run festie-unlock at home")
-        return [CONFIG["neverEntry"], *(x.strip() for x in got.stdout.decode().splitlines() if x.strip() and not x.startswith("#"))]
+        return [os.path.dirname(CONFIG["neverEntry"]), CONFIG["disk"] or "-", *(x.strip() for x in got.stdout.decode().splitlines() if x.strip() and not x.startswith("#"))]
 
     @staticmethod
     def kept(patterns, name):
@@ -183,7 +184,7 @@ def ssh_options():
     known = f"{RUN}/known_hosts"
     with open(known, "w") as f:
         f.write(f"[{address}]:{port} {os.environ['LEND_HOST_KEY']}\n")
-    return ["-p", port, "-i", os.path.expanduser(os.environ.get("LEND_KEY", "~/.ssh/puffin")), "-S", f"{RUN}/connection",
+    return ["-p", port, "-i", os.path.expanduser(os.environ.get("LEND_KEY", "~/.ssh/lend")), "-S", f"{RUN}/connection",
             "-F", "none", "-o", "IdentitiesOnly=yes", "-o", f"UserKnownHostsFile={known}", "-o", "StrictHostKeyChecking=yes",
             "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
             "-o", "LogLevel=ERROR"], user_at
@@ -329,14 +330,14 @@ def run():
                 n.take()
             write_status(kept=time.time())
             time.sleep(60)
-    connection = Connection()
+    connection, its_disk, looked = Connection(), the_disk(), 0
     Lender().serve(f"{RUN}/ask.sock")
     for which in CONFIG["browsers"]:
         serve_browser(which, f"{RUN}/browser-{which}.sock", connection)
     while True:
         p = connection.open()
         if p is None:
-            write_status(up=False, trouble=connection.trouble())
+            write_status(up=False, trouble=connection.trouble(), disk=tend(its_disk.open) if its_disk else "")
             for n in all_mine().values():  # meanwhile the copies go on
                 n.take()
             time.sleep(wait)
@@ -351,6 +352,9 @@ def run():
             while p.poll() is None:
                 there.sync(all_mine())
                 write_status(same=time.time())
+                if its_disk and time.time() - looked > 6 * 3600:
+                    looked = time.time()
+                    write_status(disk=tend(lambda: "open" + "".join(f"\n  {x}" for x in its_disk.look())))
                 time.sleep(CONFIG["every"])
         except (ConnectionError, OSError, ValueError, subprocess.SubprocessError) as e:
             log("lost:", e)
@@ -362,6 +366,19 @@ def run():
             time.sleep(wait)
 
 
+def the_disk():
+    return disk.Disk(CONFIG["disk"], Lender.store, notes.KEPT, RUN) if CONFIG["disk"] else None
+
+
+def tend(what):
+    try:
+        return what()
+    except (disk.Closed, OSError, ValueError, subprocess.SubprocessError) as e:
+        return str(e)
+    except KeyError as e:
+        return f"{CONFIG['disk']} has no line {e}"
+
+
 def status():
     try:
         with open(f"{notes.KEPT}/status.json") as f:
@@ -370,6 +387,8 @@ def status():
         return print("it has never run here")
     ago = lambda t: f"{int(time.time() - t)} s ago" if time.time() - t < 120 else f"{int((time.time() - t) / 60)} min ago"
     print("up" if s.get("up") else "NOT up", f"since {ago(s['since'])}" if s.get("up") and s.get("since") else "", s.get("trouble") or "")
+    if s.get("disk"):
+        print("its disk:", s["disk"])
     if s.get("same"):
         print("notes the same on both sides:", ago(s["same"]))
     try:
@@ -388,6 +407,9 @@ if __name__ == "__main__":
         status()
     elif what == "chrome":
         os.execvp("google-chrome-stable", ["google-chrome-stable", *(browser.flags(door()) if TO else []), *sys.argv[2:]])
+    elif what == "open":
+        os.makedirs(RUN, mode=0o700, exist_ok=True)
+        print(tend(lambda: the_disk().open("--it-was-me" in sys.argv)))
     elif what == "ssh":
         c = Connection()
         os.execvp("ssh", c.command(*sys.argv[2:]))
