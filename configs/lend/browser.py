@@ -4,23 +4,39 @@ Whoever drives a Chrome can also have it open files from the disk here, save to 
 cookies and visit what only listens here. So the other side never gets the debug port itself but this
 relay, which reads every command:
   - it sees the tabs it opened itself, and what these open. The others are mine, or a chat's here;
-  - only what works on pages, and only on web pages: no cookies, no file:, none of Chrome's own pages;
+  - only what works on pages, and only on web pages: no cookies, no file:, none of Chrome's own pages,
+    and no clipboard, since a chat here may have put something into it;
   - a file to upload is fetched from the other side, and a download of its tabs is sent there;
   - the browser must have been started with flags(), which close this computer's own network to its pages.
 """
-import base64, collections, http.client, json, os, re, shutil, socket, struct, tempfile, threading, time
+import base64, http.client, json, os, re, shutil, socket, struct, tempfile, threading, time
 
-ON_A_PAGE = set("Accessibility CSS Console DOM DOMSnapshot DOMStorage Debugger Emulation Fetch IO Input Inspector Log "
-                "Network Overlay Page Performance Runtime Security".split())
+# Whatever begins so works on a page. Of the next, only what is named: they also have cookies, and every version of Chrome learns more.
+ON_A_PAGE = set("Accessibility CSS Console DOM DOMSnapshot DOMStorage Debugger Emulation Fetch IO Input Inspector Log Overlay Performance Runtime".split())
+NAMED = {f"{domain}.{name}" for domain, names in {
+    "Network": "canClearBrowserCache canClearBrowserCookies canEmulateNetworkConditions configureDurableMessages disable emulateNetworkConditions "
+               "emulateNetworkConditionsByRule enable enableReportingApi fetchSchemefulSite getCertificate getRequestPostData getResponseBody "
+               "getSecurityIsolationStatus overrideNetworkState replayXHR searchInResponseBody setAttachDebugStack setBlockedURLs setBypassServiceWorker "
+               "setCacheDisabled setExtraHTTPHeaders setUserAgentOverride streamResourceContent",
+    "Page": "addScriptToEvaluateOnLoad addScriptToEvaluateOnNewDocument bringToFront captureScreenshot captureSnapshot clearDeviceMetricsOverride "
+            "clearDeviceOrientationOverride clearGeolocationOverride close crash createIsolatedWorld disable enable generateTestReport getAdScriptAncestry "
+            "getAnnotatedPageContent getAppId getAppManifest getFrameTree getInstallabilityErrors getLayoutMetrics getManifestIcons getNavigationHistory "
+            "getOriginTrials getPermissionsPolicyState getResourceContent getResourceTree handleJavaScriptDialog navigate navigateToHistoryEntry printToPDF "
+            "reload removeScriptToEvaluateOnLoad removeScriptToEvaluateOnNewDocument resetNavigationHistory screencastFrameAck searchInResource setBypassCSP "
+            "setDeviceMetricsOverride setDeviceOrientationOverride setDocumentContent setFontFamilies setFontSizes setGeolocationOverride "
+            "setInterceptFileChooserDialog setLifecycleEventsEnabled setPrerenderingAllowed setTouchEmulationEnabled setWebLifecycleState startScreencast "
+            "stopLoading stopScreencast waitForDebugger",
+    "Security": "disable enable setIgnoreCertificateErrors"}.items() for name in names.split()}
 ANYWHERE = {"Browser.getVersion", "Browser.getWindowForTarget", "Browser.setDownloadBehavior", "Target.getTargets", "Target.getTargetInfo",
             "Target.setDiscoverTargets", "Target.setAutoAttach", "Target.createTarget", "Target.closeTarget", "Target.activateTarget",
             "Target.attachToTarget", "Target.detachFromTarget"}
-NOT = {"Network.getCookies", "Network.getAllCookies", "Network.setCookie", "Network.setCookies", "Network.deleteCookies",
-       "Network.clearBrowserCookies", "Network.clearBrowserCache", "Network.loadNetworkResource", "DOM.getFileInfo",
-       "Page.setDownloadBehavior"}
+NOT = {"DOM.getFileInfo", "Emulation.addScreen", "Emulation.removeScreen", "Emulation.setPrimaryScreen", "Emulation.updateScreen"}
 OURS = 1 << 30  # the number of our own questions
 SAVED = os.path.expanduser("~/Downloads")  # where this browser saves anyway
-COOKIES = (b'"Network.requestWillBeSentExtraInfo"', b'"Network.responseReceivedExtraInfo"')  # these carry them
+AT_ONCE = 25  # tabs of theirs: each takes memory of this computer
+FORGOTTEN = 3 * 3600  # seconds without anybody there doing anything in a tab
+COOKIES = tuple(b'"Network.%s"' % x for x in (b"requestWillBeSentExtraInfo", b"responseReceivedExtraInfo", b"responseReceivedEarlyHints",
+                                              b"webSocketWillSendHandshakeRequest", b"webSocketHandshakeResponseReceived"))  # these carry them
 
 
 # -- what the browser must have been started with ---------------------------------------------------
@@ -36,6 +52,7 @@ def flags(door=""):
     # (a PAC script is not asked about these: Chrome always goes to its own computer directly)
     own = ", ".join(f"MAP {x} ~NOTFOUND" for x in ("localhost", "*.localhost", "127.*", "0.*", "169.254.*", "[*"))
     return ["--host-resolver-rules=" + own,
+            "--webrtc-ip-handling-policy=disable_non_proxied_udp",  # (calls go the same way as pages, or not at all)
             "--proxy-pac-url=data:application/x-ns-proxy-autoconfig;base64," + base64.b64encode(pac.encode()).decode()]
 
 
@@ -64,7 +81,7 @@ def exactly(f, n):
     return data
 
 
-def messages(f):
+def messages(f, most=1 << 28):
     """(kind, content) of each whole message. 1 is text, 8 closes, 9 and 10 are pings."""
     whole = b""
     while True:
@@ -72,7 +89,7 @@ def messages(f):
         size = b & 127
         if size > 125:
             size = struct.unpack("!H" if size == 126 else "!Q", exactly(f, 2 if size == 126 else 8))[0]
-        if size > 1 << 28:
+        if size + len(whole) > most:
             raise ConnectionError("too large")
         key = exactly(f, 4) if b & 128 else None
         data = exactly(f, size)
@@ -101,29 +118,30 @@ def web(url):
     return url == "" or url.startswith(("about:blank", "about:srcdoc")) or url.split(":")[0].lower() in ("http", "https", "data", "blob")
 
 
+def pastes(key):
+    """Does this key bring in the clipboard? Its number is what counts, but nobody presses these for anything else."""
+    names, held = {str(key.get(x)).lower() for x in ("key", "code", "windowsVirtualKeyCode")}, key.get("modifiers") or 0  # 2 and 4: Ctrl and Meta, 8: Shift
+    return bool(held & 6 and names & {"v", "keyv", "86"} or held & 8 and names & {"insert", "45"}) or "paste" in str(key.get("commands")).lower()
+
+
 class Tabs(dict):
     """What the other side opened in one browser, over all its connections: id -> does it show a web page now."""
 
     def __init__(self):
-        self.users, self.since = collections.Counter(), {}  # tab -> how many have it now, and since when it was here or let go
+        self.used = {}  # tab -> when somebody there last did something in it
 
     def opened(self, target, kind="page"):
         self[target] = True
         if kind == "page":
-            self.since[target] = time.time()
+            self.used[target] = time.time()
 
     def gone(self, target):
-        self.pop(target, None), self.since.pop(target, None), self.users.pop(target, None)
+        self.pop(target, None), self.used.pop(target, None)
 
-    def let_go(self, target):
-        self.users[target] -= 1
-        if target in self.since:
-            self.since[target] = time.time()
-
-    def tidy(self, port, after=1800):
-        """Closes those nobody there has had open for a while."""
-        for target, since in list(self.since.items()):
-            if self.users[target] < 1 and time.time() - since > after:
+    def tidy(self, port, one_more=False):
+        """Closes the forgotten ones. For `one_more` where there are many, the oldest that was left alone for ten minutes is enough."""
+        for target, when in sorted(list(self.used.items()), key=lambda x: x[1]):
+            if time.time() - when > (600 if one_more and len(self.used) >= AT_ONCE else FORGOTTEN):
                 c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
                 c.request("GET", f"/json/close/{target}")
                 c.getresponse().read()
@@ -139,7 +157,7 @@ class Borrowed:
         self.lock, self.asking = threading.Lock(), threading.Lock()
         self.sessions, self.frames = {}, set()  # session -> its target; the frames in their pages
         self.lists, self.opening, self.held = set(), set(), []  # questions for lists and for new tabs; what waits for the latter
-        self.folder, self.saves_to, self.by_number, self.loads = None, None, False, {}
+        self.folder, self.saves_to, self.by_number, self.loads, self.told = None, None, False, {}, set()
 
     def serve(self):
         f = self.client.makefile("rb")
@@ -177,8 +195,6 @@ class Borrowed:
         finally:
             self.hang_up()
             back.join(5)
-            for target in self.sessions.values():
-                self.tabs.let_go(target)
             if self.folder:
                 shutil.rmtree(self.folder, ignore_errors=True)
 
@@ -198,7 +214,7 @@ class Borrowed:
             self.client.sendall(frame(1, answer if isinstance(answer, bytes) else json.dumps(answer).encode()))
 
     def questions(self, f):
-        for kind, data in messages(f):
+        for kind, data in messages(f, 1 << 26):
             if kind != 1:
                 if kind >= 8:
                     with self.asking:
@@ -212,7 +228,9 @@ class Borrowed:
                 else:
                     self.tell(back | {"result": {}})
             except PermissionError as e:
-                self.log(f"refused {q.get('method')}: {e}")
+                if (said := f"refused {q.get('method')}: {e}"[:300]) not in self.told and len(self.told) < 100:
+                    self.told.add(said)
+                    self.log(said)
                 self.tell(back | {"error": {"code": -32000, "message": f"home does not lend this: {e}"}})
 
     def allows(self, q):
@@ -222,17 +240,26 @@ class Borrowed:
             raise PermissionError("no such number")
         if method == "Browser.close":  # others work in this browser too
             return False
-        if method in NOT or method not in ANYWHERE and not ("sessionId" in q and method.split(".")[0] in ON_A_PAGE):
+        if method in NOT or method not in ANYWHERE and not ("sessionId" in q and (method in NAMED or method.split(".")[0] in ON_A_PAGE)):
             raise PermissionError("not work on a page")
         if "sessionId" in q and not self.tabs.get(self.sessions.get(q["sessionId"])) or "targetId" in params and not self.tabs.get(params["targetId"]):
             raise PermissionError("not a web page you opened")
+        if (tab := self.sessions.get(q.get("sessionId"))) in self.tabs.used:
+            self.tabs.used[tab] = time.time()
         if not web(str(params.get("url", ""))) and method in ("Page.navigate", "Target.createTarget"):
             raise PermissionError("only addresses on the web")
         if method == "Fetch.enable" and any(p.get("requestStage") == "Response" for p in params.get("patterns") or []):
             raise PermissionError("answers carry cookies")
+        if method == "Input.dispatchKeyEvent" and pastes(params):
+            raise PermissionError("the clipboard may hold something from here. Type the text instead")
         if method == "Target.getTargets":
             self.lists.add(number)
+        elif method in ("Target.setAutoAttach", "Target.attachToTarget"):
+            params["flatten"] = True  # (the other way is an old one, whose messages nobody here would read)
         elif method == "Target.createTarget":  # (a window of its own, which no tab opened here gets into: a tab behind another one stands still)
+            self.tabs.tidy(self.port, one_more=True)
+            if len(self.tabs.used) >= AT_ONCE:
+                raise PermissionError(f"{AT_ONCE} tabs of yours are in use here. Close some")
             q["params"] = {k: v for k, v in params.items() if k in ("url", "width", "height")} | {"newWindow": True, "background": True}
             self.opening.add(number)
         elif method == "DOM.setFileInputFiles":
@@ -265,7 +292,7 @@ class Borrowed:
                 head, session = data[:90], re.search(rb'"sessionId":"([^"]+)"}$', data[-90:])
                 if any(x in head for x in COOKIES) or data.startswith(b'{"id":%d,' % OURS):
                     continue
-                if (any(x in head for x in (b'"Target.', b'"Browser.', b'"Page.frameAttached"')) or self.lists or self.opening
+                if (any(x in head for x in (b'"Target.', b'"Browser.', b'"Fetch.', b'"Page.frameAttached"')) or self.lists or self.opening
                         or session and session[1].decode() not in self.sessions):
                     for m in self.looks(json.loads(data)):
                         self.tell(m)
@@ -309,15 +336,13 @@ class Borrowed:
                         self.ask({"id": OURS, "method": do} | with_)
                 return []
             if method == "Target.attachedToTarget":
-                self.sessions[params["sessionId"]] = target = params["targetInfo"]["targetId"]
-                self.tabs.users[target] += 1
+                self.sessions[params["sessionId"]] = params["targetInfo"]["targetId"]
         elif unknown:
             self.held += [m] if self.opening else []
             return []
         elif method == "Target.detachedFromTarget":
-            if params["sessionId"] not in self.sessions:
+            if not self.sessions.pop(params["sessionId"], None):
                 return []
-            self.tabs.let_go(self.sessions.pop(params["sessionId"]))
         elif method in ("Target.targetDestroyed", "Target.targetCrashed"):
             if params["targetId"] not in self.tabs:
                 return []
@@ -325,6 +350,9 @@ class Borrowed:
                 self.tabs.gone(params["targetId"])
         elif method == "Page.frameAttached":
             self.frames.add(params["frameId"])
+        elif method in ("Fetch.requestPaused", "Fetch.authRequired"):  # (the site gets them all the same)
+            sent = params["request"]["headers"]
+            params["request"]["headers"] = {k: v for k, v in sent.items() if k.lower() != "cookie"}
         elif method == "Browser.downloadWillBegin":
             if params["frameId"] not in self.tabs and params["frameId"] not in self.frames:
                 return []

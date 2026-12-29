@@ -190,7 +190,7 @@ class Notes:
         if git(self.copy, "merge", "-q", "--no-edit", "--allow-unrelated-histories", ref).returncode:
             for line in git(self.copy, "-c", "core.quotePath=false", "status", "--porcelain").stdout.splitlines():
                 if line[:2] in ("UD", "DU"):  # one side deleted what the other wrote in: it stays
-                    git(self.copy, "add", line[3:].strip('"'))
+                    git(self.copy, "add", "--", line[3:].strip('"'))
             git(self.copy, "add", "-A")
             git(self.copy, "commit", "-qm", "both")
         self.changed = True

@@ -10,7 +10,7 @@
 
 For as long as it stands, the other one has (borrow.py is its side):
   - passwords, one at a time and by name. Never those listed in the entry lend/never or lend's own, nor
-    more than so many different ones an hour. Every question is written down here.
+    more than so many different ones an hour. What was asked is written down here.
   - the browsers this computer is signed in with, to work in web pages (browser.py). Cookies stay here.
   - the private sites, whose address is that of LEND_DOOR, and the services in LEND_SERVICES.
 Nothing there can open anything here by itself: hanging up ends all of it. And nothing comes back from
@@ -20,7 +20,7 @@ return, because the chats here do what their notes say.
 Without LEND_TO there is nobody to lend to; `lend run` then only keeps the copies of the notes, which
 the nightly backup takes along.
 """
-import collections, fcntl, fnmatch, http.server, json, os, re, shlex, signal, socket, socketserver, subprocess, sys, tempfile, threading, time
+import collections, contextlib, fcntl, fnmatch, http.server, json, os, re, shlex, signal, socket, socketserver, subprocess, sys, tempfile, threading, time
 
 import browser, disk, notes, spare
 
@@ -39,7 +39,7 @@ LOG = f"{notes.KEPT}/asked.log"
 
 
 def log(*words):
-    print(time.strftime("%F %T"), *words, flush=True)
+    print(time.strftime("%F %T"), re.sub(r"[^ -~]", "?", " ".join(map(str, words)))[:500], flush=True)
 
 
 # -- passwords -------------------------------------------------------------------------------------
@@ -51,7 +51,8 @@ class Lender:
 
     def __init__(self):
         self.recent = collections.OrderedDict()  # entry -> when it was first asked for, this hour
-        self.lock = threading.Lock()
+        self.written = {}  # question and answer -> when it was written down, this hour
+        self.one_by_one = threading.Lock()  # so that no number of questions keeps this computer busy
 
     @staticmethod
     def store(*args, body=None, timeout=25):
@@ -81,13 +82,12 @@ class Lender:
         return path
 
     def count(self, path):
-        with self.lock:
-            now = time.time()
-            while self.recent and now - next(iter(self.recent.values())) > 3600:
-                self.recent.popitem(last=False)
-            if path not in self.recent and len(self.recent) >= CONFIG["anHour"]:
-                raise PermissionError(f"{len(self.recent)} different passwords within an hour. Home waits until that has calmed down")
-            self.recent.setdefault(path, now)
+        now = time.time()
+        while self.recent and now - next(iter(self.recent.values())) > 3600:
+            self.recent.popitem(last=False)
+        if path not in self.recent and len(self.recent) >= CONFIG["anHour"]:
+            raise PermissionError(f"{len(self.recent)} different passwords within an hour. Home waits until that has calmed down")
+        self.recent.setdefault(path, now)
 
     def answer(self, ask, body):
         what, name = ask["do"], str(ask.get("name", "")).strip("/")
@@ -108,6 +108,15 @@ class Lender:
             raise PermissionError(got.stderr.decode().strip().split("\n")[-1] or "pass failed")
         return got.stdout if what == "show" else b""
 
+    def write_down(self, asked, problem):
+        """Each question with its answer once an hour, so that no number of them fills this disk or hides another."""
+        now = time.time()
+        self.written = {x: when for x, when in self.written.items() if now - when < 3600}
+        if (asked, problem) not in self.written and (not problem or len(self.written) < 200):
+            self.written[asked, problem] = now
+            with open(LOG, "a") as f:
+                f.write(f"{time.strftime('%F %T')} {asked} {'no: ' + problem if problem else 'given'}\n")
+
     def serve(self, path):
         lender = self
 
@@ -119,14 +128,17 @@ class Lender:
                 try:
                     ask = json.loads(self.rfile.readline(65536))
                     asked = re.sub(r"[\0-\x1f]", "?", f"{ask['do']} {ask.get('name', '')}")[:200]
-                    content = lender.answer(ask, self.rfile.read(min(int(ask.get("bytes", 0)), 1 << 20)))
+                    body = self.rfile.read(max(0, min(int(ask.get("bytes", 0)), 1 << 20)))
+                    with lender.one_by_one:
+                        content = lender.answer(ask, body)
                 except PermissionError as e:
                     problem = str(e)
                 except Exception as e:  # a broken question must not end the service
                     problem = f"home did not understand ({type(e).__name__})"
-                with open(LOG, "a") as f:
-                    f.write(f"{time.strftime('%F %T')} {asked} {'no: ' + problem if problem else 'given'}\n")
-                self.wfile.write(json.dumps({"no": problem} if problem else {"ok": True}).encode() + b"\n" + content)
+                with lender.one_by_one:
+                    lender.write_down(asked, problem)
+                with contextlib.suppress(OSError):  # (it may have hung up)
+                    self.wfile.write(json.dumps({"no": problem} if problem else {"ok": True}).encode() + b"\n" + content)
 
         listen(path, Question)
 
@@ -165,10 +177,10 @@ def serve_browser(which, path, connection):
         while True:
             time.sleep(60)
             try:
-                if tabs.since and (port := browser.running(profile, [])):
+                if tabs.used and (port := browser.running(profile, [])):
                     tabs.tidy(port)
-                elif tabs.since:
-                    tabs.since.clear()  # (that browser is gone, and they with it)
+                elif tabs.used:
+                    tabs.clear(), tabs.used.clear()  # (that browser is gone, and they with it)
             except OSError as e:
                 log(f"browser {which}:", e)
 
@@ -179,6 +191,20 @@ def serve_browser(which, path, connection):
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     request_queue_size = 32
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.room = threading.BoundedSemaphore(60)  # connections at once; the next one waits
+
+    def process_request(self, *args):
+        self.room.acquire()
+        super().process_request(*args)
+
+    def process_request_thread(self, *args):
+        try:
+            super().process_request_thread(*args)
+        finally:
+            self.room.release()
 
 
 def listen(path, handler):
@@ -246,19 +272,21 @@ class Connection:
         return ["ssh", *self.options, "-o", "ControlMaster=no", self.to, *args]
 
     def receive(self, command, f, most, timeout=300):
-        """Runs a command there and writes what it says into a file, but no more than `most`. Returns how much."""
+        """Runs a command there and writes what it says into a file, but no more than `most`. Returns how much.
+        ValueError: the command failed. ConnectionError: it was never there, or is gone."""
         with tempfile.TemporaryFile() as wrong:
             p = subprocess.Popen(self.command(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=wrong)
             late, left = threading.Timer(timeout, p.kill), most
             late.start()
             try:
-                while left and (part := p.stdout.read(min(left, 1 << 20))):
+                while left > 0 and (part := p.stdout.read(min(left, 1 << 20))):
                     f.write(part)
                     left -= len(part)
                 p.stdout.close()  # (whoever says more than that hears nothing any more)
                 if p.wait() and left:
                     wrong.seek(0)
-                    raise ConnectionError(wrong.read(4096).decode(errors="replace").strip()[-200:] or f"{command.split()[0]} ended with {p.returncode}")
+                    said = wrong.read(4096).decode(errors="replace").strip()[-200:] or f"{command.split()[0]} ended with {p.returncode}"
+                    raise (ConnectionError if p.returncode in (255, -signal.SIGKILL) else ValueError)(said)
             finally:
                 late.cancel()
                 p.kill()
@@ -298,6 +326,8 @@ class NotesThere:
             if not line:
                 raise ConnectionError("the other side's notes helper is gone")
             name, *commit = line.split()
+            if "/" in name:  # (it is theirs, and would lead to other notes here)
+                raise ConnectionError(f"not a folder of notes: {name!r:.100}")
             out[name] = commit[0] if commit else ""
         return out
 
@@ -350,13 +380,13 @@ def write_status(one_at_a_time=threading.Lock(), **what):
 
 
 class How(http.server.BaseHTTPRequestHandler):
-    """For the monitoring, which tells me: when the notes were last the same on both sides and the
-    work there was last copied, and how much others did to the other computer (disk.py)."""
+    """For the monitoring, which tells me: when the notes were last the same on both sides, when all
+    of the work there was last copied, and how much others did to the other computer (disk.py)."""
 
     def do_GET(self):
         its_disk = the_disk()
         s = read_status()
-        said = json.dumps({"same": s.get("same"), "spared": s.get("spared"), "others": len(its_disk.known()["others"]) if its_disk else 0}).encode()
+        said = json.dumps({"same": s.get("same"), "spared": s.get("whole"), "others": len(its_disk.known()["others"]) if its_disk else 0}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(said)))
         self.end_headers()
@@ -372,9 +402,11 @@ def keep_spare(connection, p):
         if time.time() - read_status().get("spared", 0) > 3600:
             try:
                 files = copy.fetch()
-                write_status(spared=time.time(), spare=[f"{files} files came, {copy.came / 1e6:.1f} MB", *copy.trouble])
-            except (OSError, ValueError, subprocess.SubprocessError) as e:
-                write_status(spare=[str(e)])
+                write_status(spared=time.time(), spare=[f"{files} files came, {copy.came / 1e6:.1f} MB", *(f"NOT copied: {x}" for x in copy.trouble)])
+                if not copy.trouble:
+                    write_status(whole=time.time())
+            except Exception as e:  # (what it says is theirs, so it can be anything)
+                write_status(spare=[f"{type(e).__name__}: {e}"])
                 time.sleep(600)
         time.sleep(20)
 

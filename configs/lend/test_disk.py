@@ -4,7 +4,7 @@ import http.server, json, os, subprocess, sys, tempfile, threading, urllib.parse
 T = tempfile.mkdtemp()
 os.makedirs(f"{T}/bin")
 KEY = "THE-KEY"
-ENTRIES = {"lend/disk": f"{KEY}\nto: root@192.0.2.1:22\nhost key: ssh-ed25519 AAAA\nmachine: 7\nevents: lend/events\n", "lend/events": "TOKEN\n"}
+ENTRIES = {"lend/disk": f"{KEY}\nto: root@192.0.2.1:22\nhost key: ssh-ed25519 AAAA\nmachine: 7007 9009\nsince: 0\nevents: lend/events\n", "lend/events": "TOKEN\n"}
 EVENTS, SAW = [], []
 STATE = f"{T}/state"
 
@@ -56,8 +56,11 @@ d = disk.Disk("lend/disk", store, T, T)
 bad = []
 
 
-def event(who, what):
-    EVENTS.append({"id": len(EVENTS) + 1, "username": who, "action": what, "created": f"2026-12-29T00:00:{len(EVENTS):02}"})
+def event(who, what, *things, at=None):
+    """An event is about one thing, or about a second one too."""
+    first, second = [*(things or (("linode", 7007),)), None][:2]
+    thing = lambda x: x and {"type": x[0], "id": x[1], "url": f"/v4/{x[0]}/{x[1]}"}
+    EVENTS.append({"id": len(EVENTS) + 1, "username": who, "action": what, "created": at or f"2026-12-29T00:00:{len(EVENTS):02}", "entity": thing(first), "secondary_entity": thing(second)})
 
 
 def tries(**kw):
@@ -98,18 +101,28 @@ locked(), event("other", "linode_rescue"), event("Linode", "lassie_reboot"), eve
 for i in (1, 2):
     said, sent = tries()
     check(f"somebody else, asked for the {i}. time", said.count("other: linode_rescue") == 1 and not sent, said, sent)
+tries(it_was_me=True), locked()
+event("other", "linode_rescue", ("linode", 17007)), event("other", "volume_attach", ("volume", 5), ("linode", 70071)), event("other", "firewall_update", ("firewall", 9))
+check("what they do to other machines", tries() == ("open", True))
+for what, things in {"volume_attach": (("volume", 5), ("linode", 7007)), "interface_update": (("interface", 6), ("linode", 7007)), "firewall_update": (("firewall", 9009),), "ip_moved": (("ip", "192.0.2.1"),)}.items():
+    locked(), event("other", what, *things)
+    said, sent = tries()
+    check(f"what they do beside it: {what}", f"other: {what}" in said and not sent, said)
+    tries(it_was_me=True)
+locked(), event("other", "linode_rescue")
+tries()
 del EVENTS[:]
 EVENTS.append({"id": 99, "username": "Linode", "action": "lassie_reboot", "created": "2027-04-01T00:00:00"})
 said, sent = tries()
 check("still, when the log has forgotten it", "other: linode_rescue" in said and not sent, said)
 check("until I say so", tries(it_was_me=True) == ("open", True))
-EVENTS.append({"id": 100, "username": "me", "action": "linode_update", "created": "2027-04-02T00:00:00"})
+EVENTS.append({"id": 100, "username": "me", "action": "linode_update", "created": "2027-04-02T00:00:00", "entity": {"type": "linode", "id": 7007}})
 check("seen while it is open", d.look() == ["2027-04-02 00:00:00 me: linode_update"], d.known())
 check("and said to be mine while it is open", tries(it_was_me=True) == ("open", False) and d.look() == [])
 locked()
 check("then it opens by itself again", tries() == ("open", True))
 locked()
-EVENTS.append({"id": 101, "username": None, "action": "linode_config_update", "created": "2027-04-03T00:00:00"})
+EVENTS.append({"id": 101, "username": None, "action": "linode_config_update", "created": "2027-04-03T00:00:00", "entity": {"type": "linode", "id": 7007}})
 said, sent = tries()
 check("an event without a name", "linode_config_update" in said and not sent, said)
 tries(it_was_me=True), locked()
@@ -125,6 +138,8 @@ ENTRIES["lend/events"] = "TOKEN\n"
 server.shutdown(), server.server_close()
 said, sent = tries()
 check("no log to read", "can't be read" in said and not sent, said)
-check("asks about this machine only", all(w["entity.id"] == 7 and w["entity.type"] == "linode" for w in SAW))
+locked("\x1b[2Jopen\nor so")
+check("its words can't write on my screen", "\x1b" not in d.ask("status") and "\n" not in d.ask("status"), d.ask("status"))
+check("asks only for what is new", SAW[-1]["id"]["+gt"] == 101, SAW[-1])
 check("the key is written down nowhere", subprocess.run(["grep", "-rl", KEY, T, "--exclude=sent", "--exclude-dir=bin"], capture_output=True).stdout == b"")
 sys.exit(f"{len(bad)} wrong" if bad else print("all right"))

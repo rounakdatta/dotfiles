@@ -8,10 +8,11 @@ time; if somebody has, even in my name, it stays locked until I say that it was 
 The entry (CONFIG["disk"]) has the key, and then:
   to: root@address:port
   host key: ssh-ed25519 …
-  machine: its number at the provider
+  machine: its number at the provider, and those of what belongs to it (its firewall)
+  since: the number of the first event that can be about it
   events: the entry with a token that may read the provider's log
 """
-import json, os, subprocess, time, urllib.error, urllib.request
+import json, os, re, subprocess, time, urllib.error, urllib.request
 
 LOG = os.environ.get("LEND_EVENTS", "https://api.linode.com/v4/account/events")
 PROVIDER = "Linode"  # the name it gives itself in its log
@@ -54,9 +55,11 @@ class Disk:
         _, facts = self.facts()
         known, new, page, pages = self.known(), [], 1, 1
         token = self.secret(facts["events"])[0]
+        known["fine"] = max(known["fine"], int(facts.get("since", 0)))
+        # (The provider can't be asked for all that is about one machine: in a volume attached to it, or an address moved, it comes second.)
+        its = re.compile(r"\b(%s)\b" % "|".join(map(re.escape, [*facts["machine"].split(), facts["to"].split("@")[-1].rsplit(":", 1)[0]])))
         while page <= pages:
-            ask = urllib.request.Request(f"{LOG}?page_size=100&page={page}", headers={"Authorization": f"Bearer {token}", "X-Filter": json.dumps(
-                {"entity.type": "linode", "entity.id": int(facts["machine"]), "id": {"+gt": known["fine"]}})})
+            ask = urllib.request.Request(f"{LOG}?page_size=500&page={page}", headers={"Authorization": f"Bearer {token}", "X-Filter": json.dumps({"id": {"+gt": known["fine"]}})})
             try:
                 with urllib.request.urlopen(ask, timeout=30) as f:
                     got = json.load(f)
@@ -64,7 +67,8 @@ class Disk:
                 raise Closed(f"the provider's log can't be read ({getattr(e, 'code', None) or type(e).__name__})") from None
             new += got["data"]
             page, pages = page + 1, got["pages"]
-        others = known["others"] + [f"{e['created'].replace('T', ' ')} {e['username']}: {e['action']}" for e in reversed(new) if e["username"] != PROVIDER]
+        others = known["others"] + [f"{e['created'].replace('T', ' ')} {e['username']}: {e['action']}" for e in reversed(new) if e["username"] != PROVIDER
+                                    and its.search(json.dumps([e.get(x) for x in ("entity", "secondary_entity", "message", "details")]))]
         self.know(fine=max([known["fine"], *(e["id"] for e in new)]), others=others, looked=time.time())
         return others
 
@@ -77,7 +81,8 @@ class Disk:
                               "-o", "IdentitiesOnly=yes", "-o", f"UserKnownHostsFile={self.run}/known_disk", "-o", "HostKeyAlias=disk", "-o", "StrictHostKeyChecking=yes",
                               "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR", to, word],
                              input=secret.encode() if key else b"", capture_output=True, timeout=90)
-        return got.stdout.decode().strip() or f"no answer ({got.stderr.decode().strip()[-150:]})"
+        said = got.stdout.decode(errors="replace").strip() or f"no answer ({got.stderr.decode(errors='replace').strip()[-150:]})"
+        return re.sub(r"[^ -~]", "?", said)[:200]  # (its words, on my screen)
 
     def open(self, it_was_me=False):
         """Opens it if it is locked and that is safe. Says how it stands."""

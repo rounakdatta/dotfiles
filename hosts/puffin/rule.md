@@ -10,4 +10,4 @@ This is Rounak's work computer: a machine of its own, for work only. Another one
 
 "Home is not connected" passes by itself, usually within a minute. Work that needs none of this goes on.
 
-What exists only here is gone if the machine goes, so push your branches. Don't put anything private on it.
+This machine can go from one day to the next. Once an hour home takes a copy of what exists only here: commits that no remote has, changed files, files in no repository, chats. It doesn't take what git ignores or files over 50 MB, so push your branches, and keep nothing else only here. Don't put anything private on this machine.

@@ -1,9 +1,9 @@
 """python3 test_browser.py: a throwaway Chrome, lent. Work on pages works; nothing of this computer comes out."""
-import atexit, http.server, json, os, re, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time, urllib.request
+import atexit, base64, hashlib, http.server, json, os, re, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time, urllib.request
 
 import browser
 
-PARTS = ("tabs", "walls", "tool")
+PARTS = ("tabs", "walls", "leaks", "tool")
 if len(sys.argv) < 2:
     runs = [subprocess.Popen([sys.executable, "-B", __file__, part], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for part in PARTS]
     [print(f"== {part}", r.communicate()[0], sep="\n") for part, r in zip(PARTS, runs)]
@@ -67,16 +67,18 @@ def there(path):
     return f"{T}/there/{os.path.basename(path)}"
 
 
-class Relay(socketserver.BaseRequestHandler):
-    def handle(self):
-        browser.Borrowed(self.request, PORT, theirs, lambda a, b: shutil.copy(there(a), b), lambda a, b: shutil.copy(a, there(b)), refused.append).serve()
+def lend_out(port):
+    class Relay(socketserver.BaseRequestHandler):
+        def handle(self):
+            browser.Borrowed(self.request, port, theirs, lambda a, b: shutil.copy(there(a), b), lambda a, b: shutil.copy(a, there(b)), refused.append).serve()
+
+    relay = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Relay)
+    relay.daemon_threads = True
+    threading.Thread(target=relay.serve_forever, daemon=True).start()
+    return relay.server_address[1]
 
 
-socketserver.ThreadingTCPServer.allow_reuse_address = True
-relay = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Relay)
-relay.daemon_threads = True
-threading.Thread(target=relay.serve_forever, daemon=True).start()
-LENT = relay.server_address[1]
+LENT = lend_out(PORT)
 
 
 class Cdp:
@@ -87,7 +89,7 @@ class Cdp:
         self.s = socket.create_connection(("127.0.0.1", port), 20)
         self.s.sendall(f"GET /{url.split('/', 3)[3]} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: MDEyMzQ1Njc4OTAxMjM0NQ==\r\n\r\n".encode())
-        self.f, self.n, self.events = self.s.makefile("rb"), 0, []
+        self.f, self.n, self.events, self.all = self.s.makefile("rb"), 0, [], b""
         while self.f.readline().strip():
             pass
         self.incoming = browser.messages(self.f)
@@ -96,6 +98,7 @@ class Cdp:
         self.n += 1
         self.s.sendall(browser.frame(1, json.dumps({"id": self.n, "method": method, "params": params} | ({"sessionId": session} if session else {})).encode(), True))
         for _, data in self.incoming:
+            self.all += data
             m = json.loads(data)
             if m.get("id") == self.n:
                 return m.get("result", m.get("error"))
@@ -161,11 +164,14 @@ if PART == "tabs":
     for what, target in (("the file", files[0]), ("the page", mine)):
         for method in ("Target.attachToTarget", "Target.activateTarget", "Target.closeTarget", "Target.getTargetInfo", "Browser.getWindowForTarget"):
             check(f"{method} on {what} that is open here", "does not lend" in str(lent(method, targetId=target)))
-    lent("Target.setDiscoverTargets", discover=True), lent("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=True, flatten=True)
-    own = [straight("Target.createTarget", url=f"https://example.com/#own{i}")["targetId"] for i in range(3)]
-    check("nor does it hear of them", not [e for e in lent.events + [lent("Browser.getVersion")] if "targetInfo" in json.dumps(e)], lent.events)
-    session = straight("Target.attachToTarget", targetId=own[0], flatten=True)["sessionId"]
-    check("and they are not held up", "Example Domain" in straight.page(session, "https:"))
+    lent("Target.setDiscoverTargets", discover=True)
+    for flat in (False, True):
+        lent("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=True, flatten=flat)
+        own = [straight("Target.createTarget", url=f"https://example.com/#own{i}")["targetId"] for i in range(3)]
+        check("nor does it hear of them", not [e for e in lent.events + [lent("Browser.getVersion")] if "targetInfo" in json.dumps(e)], lent.events)
+        session = straight("Target.attachToTarget", targetId=own[0], flatten=True)["sessionId"]
+        check("and they are not held up", "Example Domain" in straight.page(session, "https:"))
+        [straight("Target.closeTarget", targetId=x) for x in own if not flat]
     lent("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=False, flatten=True)
     # Both sides open tabs at the same moment: each gets its own.
     busy = threading.Thread(target=lambda: own.extend(straight("Target.createTarget", url="about:blank")["targetId"] for _ in range(12)))
@@ -186,12 +192,20 @@ if PART == "tabs":
         lent("Target.closeTarget", targetId=target)
     [straight("Target.closeTarget", targetId=x) for x in {*own[1:], *opened}]
     until(lambda: len(listed(lent)) == 1, 5)
-    check("closed", listed(lent) == {got[0]} and set(theirs.since) == {got[0]}, theirs.since)
-    [c.s.shutdown(socket.SHUT_RDWR) for c in (lent, again)], time.sleep(.5)
-    theirs.tidy(PORT)
-    check("tabs let go a moment ago stay", len(theirs.since) > 0 and set(theirs.since) <= listed(straight), theirs.since)
-    theirs.tidy(PORT, after=0), time.sleep(.5)
-    check("those left alone are closed, and only those", not theirs.since and mine in listed(straight) and got[0] not in listed(straight), theirs.since, theirs.users, got[0], listed(straight))
+    check("closed", listed(lent) == {got[0]} and set(theirs.used) == {got[0]}, theirs.used)
+    browser.AT_ONCE = 3
+    more = [lent("Target.createTarget", url="about:blank") for _ in range(3)]
+    check("so many tabs at once, not more", ["targetId" in x for x in more] == [True, True, False] and "Close some" in str(more[2]), more)
+    theirs.used[got[0]] -= 700
+    again("Runtime.evaluate", first, expression="1")  # (somebody is in this one after all)
+    theirs.used[more[0]["targetId"]] -= 700
+    more.append(lent("Target.createTarget", url="about:blank")), time.sleep(.3)
+    check("one more, for the one that was left alone", listed(lent) == {got[0], more[1]["targetId"], more[3].get("targetId")}, more, listed(lent))
+    theirs.tidy(PORT), time.sleep(.3)
+    check("tabs used a moment ago stay", len(theirs.used) == 3 and set(theirs.used) <= listed(straight), theirs.used)
+    theirs.used[got[0]] -= browser.FORGOTTEN
+    theirs.tidy(PORT), time.sleep(.3)
+    check("forgotten ones are closed, and only those", len(theirs.used) == 2 and mine in listed(straight) and got[0] not in listed(straight), theirs.used, got[0], listed(straight))
 if PART == "walls":
     for address in (f"file://{T}/secret.txt", "chrome://settings", "devtools://devtools/bundled/inspector.html", "view-source:file:///etc/passwd", "FILE:///etc/passwd", " file:///etc/passwd"):
         check(f"new tab at {address[:32]}", "does not lend" in str(lent.tab(address)[0]))
@@ -216,7 +230,8 @@ if PART == "walls":
     for method, params in {"Storage.getCookies": {}, "Network.getAllCookies": {}, "Network.getCookies": {}, "Network.loadNetworkResource": {"url": "file:///etc/passwd", "options": {}},
                            "Target.sendMessageToTarget": {"message": "{}"}, "SystemInfo.getInfo": {}, "Tethering.bind": {"port": 9999}, "Browser.getBrowserCommandLine": {},
                            "Extensions.loadUnpacked": {"path": "/tmp"}, "Tracing.start": {}, "Page.setDownloadBehavior": {"behavior": "allow", "downloadPath": "/tmp"},
-                           "Target.createBrowserContext": {"proxyServer": "direct://"}, "Target.exposeDevToolsProtocol": {"targetId": tab}}.items():
+                           "Target.createBrowserContext": {"proxyServer": "direct://"}, "Target.exposeDevToolsProtocol": {"targetId": tab}, "Emulation.addScreen": {},
+                           "Page.deleteCookie": {"cookieName": "x", "url": "https://example.com"}, "Network.whatComesNextYear": {}}.items():
         check(method, "does not lend" in str(lent(method, session, **params)) and "does not lend" in str(lent(method, **params)))
     for method, params in {"Fetch.enable": {}, "Runtime.evaluate": {"expression": "1"}, "Security.setIgnoreCertificateErrors": {"ignore": True}, "IO.read": {"handle": "0"}}.items():
         check(f"{method} for the whole browser", "does not lend" in str(lent(method, **params)))
@@ -268,6 +283,78 @@ if PART == "walls":
     check("no cookies in what the browser reports (a plain one does report them)",
           "network.responsereceived" in seen[True] and "set-cookie" not in seen[True] and "set-cookie" in seen[False], len(seen[True]), len(seen[False]))
     check("closing the browser", lent("Browser.close") == {} and straight("Browser.getVersion")["product"])
+
+if PART == "leaks":
+    COOKIE, came = "no-script-may-read-this", []
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        """Gives a cookie and wants it back, in every way there is."""
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            came.append((self.path, COOKIE in self.headers.get("Cookie", "")))
+            given = f"Set-Cookie: given={COOKIE}; HttpOnly; Path=/\r\n"
+            if self.headers.get("Upgrade"):
+                accept = base64.b64encode(hashlib.sha1((self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+                self.wfile.write(f"HTTP/1.1 101 Go on\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n{given}\r\n".encode())
+                self.close_connection = True
+            elif self.path == "/moved":
+                self.wfile.write(f"HTTP/1.1 302 Moved\r\nLocation: /page\r\nContent-Length: 0\r\n{given}\r\n".encode())
+            else:
+                self.wfile.write(f"HTTP/1.1 103 Early\r\n{given}\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n{given}\r\nhello".encode())
+
+        do_POST = do_GET
+        log_message = lambda *a: None
+
+    class Tap(socketserver.BaseRequestHandler):
+        def handle(self):
+            came.append(self.server.server_address[1])
+
+    def serve(kind, handler):
+        server = kind(("0.0.0.0", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server.server_address[1]
+
+    base = f"127.0.0.1:{serve(http.server.ThreadingHTTPServer, Site)}"
+    # (This site is on this computer, so its browser is one without the flags.)
+    plain, lent_plain = Cdp(PLAIN), Cdp(lend_out(PLAIN))
+    for c in (plain, lent_plain):
+        t = c.tab(f"http://{base}/page")[1]
+        c.page(t, "http:"), c("Network.enable", t), c("Page.enable", t), c("Fetch.enable", t, patterns=[{"urlPattern": "*paused*"}], handleAuthRequests=True)
+        for url in ("moved", "page"):
+            c("Page.navigate", t, url=f"http://{base}/{url}"), c.page(t, "http:")
+        c.js(t, f"new Promise(r => {{ const w = new WebSocket('ws://{base}/socket'); w.onopen = w.onerror = () => r(1) }})")
+        c("Runtime.evaluate", t, expression="fetch('/plain'), navigator.sendBeacon('/beacon', 'x'), fetch('/paused').then(() => document.title = 'went on')")
+        paused = until(lambda: next((e["params"] for e in c.events if e.get("method") == "Fetch.requestPaused"), None) or c("Browser.getVersion") and None, 5)
+        c("Fetch.continueRequest", t, requestId=paused["requestId"], headers=[{"name": k, "value": v} for k, v in paused["request"]["headers"].items() if k != "Cookie"])
+        check("(a request that was held goes on)", until(lambda: c.js(t, "document.title") == "went on", 5))
+    seen = [x for x in came if x[0] in ("/socket", "/paused", "/plain", "/beacon")]
+    check("the site gets its cookie in every way", len(seen) == 8 and all(x[1] for x in seen), seen)
+    check("the other side sees it in none (a chat here does)", COOKIE.encode() in plain.all and COOKIE.encode() not in lent_plain.all,
+          *re.findall(rb'"method":"([^"]+)"(?:(?!"method":).)*' + COOKIE.encode(), lent_plain.all))
+
+    h = plain.tab("data:text/html,<textarea id=a>copied-here</textarea>")[1]
+    plain.page(h, "data:"), plain.js(h, "a.focus(), a.select()"), plain("Input.dispatchKeyEvent", h, type="rawKeyDown", commands=["copy"], key="c", windowsVirtualKeyCode=67, modifiers=2)
+    t = lent_plain.tab("data:text/html,<textarea id=a></textarea>")[1]
+    lent_plain.page(t, "data:")
+    for key in ({"commands": ["paste"]}, {"commands": ["PasteAndMatchStyle"]}, {"key": "v", "modifiers": 2, "windowsVirtualKeyCode": 86}, {"windowsVirtualKeyCode": 86, "modifiers": 10},
+                {"key": "Insert", "modifiers": 8, "windowsVirtualKeyCode": 45}):
+        said = [(c.js(s, "a.value = '', a.focus()"), c("Input.dispatchKeyEvent", s, type="rawKeyDown", **key), c.js(s, "a.value"))[2] for c, s in ((lent_plain, t), (plain, h))]
+        check(f"what was copied here is not pasted there: {key}", said == ["", "copied-here"], *said)
+    lent_plain("Input.dispatchKeyEvent", t, type="keyDown", key="v", text="v", windowsVirtualKeyCode=86)
+    check("(typing goes on)", lent_plain.js(t, "a.value") == "v")
+
+    pages, me = [(c, c.tab("https://example.com/")[1]) for c in (lent, plain)], socket.gethostbyname(socket.gethostname())
+    [c.page(s, "https:") for c, s in pages]
+    calls = [(host, how, [serve(kind, Tap) for _ in pages]) for host in ("127.0.0.1", "localhost", me) for how, kind in (("tcp", socketserver.ThreadingTCPServer), ("udp", socketserver.ThreadingUDPServer))]
+    for host, how, ports in calls:
+        for (c, s), port in zip(pages, ports):
+            c.js(s, "{ const p = new RTCPeerConnection({iceServers: [{urls: 'turn:%s:%d?transport=%s', username: 'x', credential: 'y'}]}); p.createDataChannel('x');"
+                    "p.createOffer().then(o => p.setLocalDescription(o)); 1 }" % (host, port, how))
+    until(lambda: all(ports[1] in came for *_, ports in calls), 8), time.sleep(1)
+    for host, how, ports in calls:
+        check(f"a call to this computer's own network, {how} to {host}: closed here, open in a plain browser", [p in came for p in ports] == [False, True], ports, came)
 
 if PART == "tool":
     ab = shutil.which("agent-browser") or sys.exit("no agent-browser here")  # the tool our chats use

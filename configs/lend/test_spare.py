@@ -37,7 +37,9 @@ def receive(command, f, most, timeout=60):
     """What lend.py does over the connection."""
     asked.append(command)
     command = command.replace("nice -n 19 lend-spare", f"{sys.executable} -B {os.path.abspath('spare.py')}")
-    done = subprocess.run(command, shell=True, cwd=THERE, env=os.environ | {"HOME": THERE}, stdout=subprocess.PIPE)
+    done = subprocess.run(command, shell=True, cwd=THERE, env=os.environ | {"HOME": THERE}, capture_output=True, text=False)
+    if done.returncode:
+        raise ValueError(done.stderr.decode())
     f.write(done.stdout[:most])
     return len(done.stdout[:most])
 
@@ -96,6 +98,30 @@ check("no huge ones, no links, nothing that is made again", sorted(os.listdir(f"
 bundles = sorted(x for x in os.listdir(f"{HOME}/{K}/{spare.MADE}") if x.endswith(".bundle"))
 check("no bundle where the remote has it all", bundles == ["work--app--inner.bundle", "work--app.bundle", "work--lonely.bundle", "work--unborn.bundle"], bundles)
 
+sh("mv notes.txt n && mkdir notes.txt && mv n notes.txt/inside && rm -r plans/a && echo file > plans/a", f"{THERE}/work")
+kept.fetch()
+check("a folder where a file was, and the reverse", home(f"{K}/work/notes.txt/inside") == "loose" and home(f"{K}/work/plans/a") == "file\n" and not kept.trouble, *kept.trouble)
+sh("mv notes.txt/inside n && rmdir notes.txt && mv n notes.txt && rm plans/a && mkdir plans/a && echo loose too > plans/a/b.md", f"{THERE}/work")
+os.remove(f"{HOME}/{K}/.cache/claude-ptc/run.sh")
+kept.fetch()
+check("back again, with what was lost here", home(f"{K}/work/notes.txt") == "loose" and home(f"{K}/work/plans/a/b.md") and home(f"{K}/.cache/claude-ptc/run.sh") and not kept.trouble, *kept.trouble)
+
+def meanwhile(command, *rest, **more):
+    """A file is deleted there between the list and its turn."""
+    if "notes.txt" in command:
+        os.remove(f"{THERE}/work/notes.txt")
+    return receive(command, *rest, **more)
+
+
+write("work/notes.txt", "loose, and longer")
+write("work/plans/z", "after it")
+kept.receive = meanwhile
+kept.fetch()
+check("one that goes at that moment: the rest comes, and what was here stays", home(f"{K}/work/plans/z") and home(f"{K}/work/notes.txt") == "loose" and not kept.trouble, *kept.trouble)
+kept.receive = receive
+write("work/notes.txt", "loose")
+kept.fetch()
+
 asked.clear()
 check("again: only the question, nothing comes", kept.fetch() == 0 and len(asked) == 1 and not kept.trouble, *asked)
 with open(f"{THERE}/{W}/s1.jsonl", "a") as f:
@@ -121,7 +147,7 @@ for x, was in before.items():
     if x == "work/group/behind":  # (its branch was behind its remote, and is so again)
         check("it was behind", sh("git rev-list --count HEAD..origin/main", f"{again}/{x}") == "1")
     check(f"back as it was: {x}", now_ == was, was, "---", now_)
-check("loose files are back", open(f"{again}/work/plans/a/b.md").read() == "loose too")
+check("loose files are back", open(f"{again}/work/plans/a/b.md").read() == "loose too\n" and open(f"{again}/work/notes.txt").read() == "loose")
 
 # -- what a dishonest other side could say ----------------------------------------------------------
 os.makedirs(f"{HOME}/.ssh")
@@ -131,19 +157,24 @@ names = ["../x", "/etc/x", ".ssh/authorized_keys", "work/../../x", "work/../.ssh
 lie = lambda lines, content: lambda command, f, most, timeout=60: f.write("".join(json.dumps(x) + "\n" for x in lines).encode()[:most] if "lend-spare" in command else content[:most])
 inside = lambda: {f"{d}/{x}" for d, _, fs in os.walk(HOME) for x in fs if not d.startswith(f"{HOME}/{K}")}
 had = inside()
-liar = spare.Spare(lie([[x, 3, 1] for x in names if not isinstance(x, list)] + [["work/fine", 3, 1], "all"], b"ooo"))
+liar = spare.Spare(lie([[x, 3, 1] for x in names] + [7, None, [], ["work/a", -5, 1], ["work/a", 3, 1 << 70], ["work/a", "3", 1], ["work/a", 3.5, 1], ["work/a"], {}, ["work/fine", 3, 1], "all"], b"ooo"))
 came = liar.fetch()
 check("names that lead elsewhere", came == 1 and inside() == had and not os.path.exists(f"{T}/x") and os.listdir(f"{HOME}/.ssh") == [], came, inside() - had)
 liar = spare.Spare(lie([["work/more", 10, 1], "all"], b"y" * 100000))
 liar.fetch()
 check("more than announced", os.path.getsize(f"{HOME}/{K}/work/more") == 10)
-free, spare.FREE = spare.FREE, 1 << 60
+room, spare.room = spare.room, lambda size=0: False
 try:
     spare.Spare(lie([["work/late", 10, 1], "all"], b"y" * 10)).fetch()
     check("a full disk", False)
 except ConnectionError as e:
     check("a full disk", "nearly full" in str(e) and not os.path.exists(f"{HOME}/{K}/work/late"))
-spare.FREE = free
+spare.room = room
+most, spare.MOST = spare.MOST, 25
+liar = spare.Spare(lie([["work/more", 10, 2], ["work/much", 10, 1], ["work/fine", 3, 1], "all"], b"y" * 10))
+liar.fetch()
+check("more than the copy may take", "no room for work/much" in " ".join(liar.trouble) and not os.path.exists(f"{HOME}/{K}/work/much") and os.path.exists(f"{HOME}/{K}/work/fine"), liar.trouble)
+spare.MOST = most
 
 # -- what is gone there --------------------------------------------------------------------------------
 listed = json.load(open(f"{HOME}/{K}/list.json"))
@@ -154,7 +185,7 @@ spare.Spare(lie([["work/fine", 3, 1]], b"")).fetch()
 check("a list that was cut off: nothing goes", os.path.exists(f"{HOME}/{K}/work/notes.txt"))
 spare.Spare(lie([["work/fine", 3, 1], "all"], b"")).fetch()
 check("gone there for a month: goes here", not os.path.exists(f"{HOME}/{K}/work/notes.txt") and os.path.exists(f"{HOME}/{K}/work/fine"))
-check("but no chat does", home(f"{W}/moved.jsonl") and home(f"{W}-byoc/s2/subagents/agent-1.jsonl"))
+check("but no chat does", home(f"{W}/moved.jsonl") and home(f"{W}-byoc/s2/subagents/agent-1.jsonl") and home(f"{K}/{W}/both.jsonl"))
 check("nothing half-done is left", not [x for x in os.listdir(f"{HOME}/{K}") if x.startswith("tmp")], os.listdir(f"{HOME}/{K}"))
 
 shutil.rmtree(T, ignore_errors=True)

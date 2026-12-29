@@ -3,7 +3,8 @@
 
 There, `lend-spare` says what that is, and home (lend.py) fetches what changed, once an hour:
   - of every git repository in TOPS one bundle: the commits that no remote has, and each checkout as it
-    is now, with its changed and its new files (not whether they were staged). The rest is on the remotes;
+    is now, with its changed and its new files (not whether they were staged, and not what git ignores).
+    The rest is on the remotes;
   - the files there that are in no repository;
   - the chats. These go where they would be had they been here: they can go on here, and what reads the
     chats of this computer (the archive, the count of tokens) has them too.
@@ -21,7 +22,8 @@ MADE = ".local/share/lend/spare"  # there: the bundles
 KEPT = f"{HOME}/.local/share/lend/from-there"
 SKIP = {"node_modules", ".venv", "venv", "__pycache__", "target", ".terraform", ".next", ".gradle", ".direnv", ".git"}
 BIG = 50 << 20  # larger files are not work
-FREE = 15 << 30  # what stays free on this disk, whatever the other side has
+MOST = 10 << 30  # what all of it may take here (without the chats)
+FREE = 20 << 30  # what stays free on this disk, whatever the other side has (of a small one, a tenth)
 ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_LITERAL_PATHSPECS": "1",
        **{f"GIT_{who}_{what}": v for who in ("AUTHOR", "COMMITTER")  # (the same again is the same commit)
           for what, v in (("NAME", "spare"), ("EMAIL", "spare@example.com"), ("DATE", "2000-01-01T00:00:00Z"))}}
@@ -29,7 +31,8 @@ ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/de
 
 def room(size=0):
     """May so much more come? (A full disk stops everything at home.)"""
-    return shutil.disk_usage(HOME).free - size > FREE
+    disk = shutil.disk_usage(HOME)
+    return disk.free - size > min(FREE, disk.total // 10)
 
 
 # -- there -----------------------------------------------------------------------------------------
@@ -180,9 +183,16 @@ def there():
 
 # -- at home ---------------------------------------------------------------------------------------
 
+def announced(line):
+    """One file of the list from there: its name, size and time."""
+    if not isinstance(line, list) or [type(x) for x in line] != [str, int, int] or not all(0 <= x < 1 << 40 for x in line[1:]):
+        raise ValueError(f"not a file: {line!r:.100}")
+    return line
+
+
 def place(name):
     """Where a file from there goes, and whether it is a chat. The name is theirs, so nothing gets out of the folders meant for it."""
-    if not isinstance(name, str) or os.path.normpath(name) != name or any(ord(c) < 32 for c in name):
+    if os.path.normpath(name) != name or any(ord(c) < 32 for c in name):
         raise ValueError(f"not a name for here: {name!r:.100}")
     for root, fits in CHATS.items():
         if name.startswith(f"{root}/") and fits.fullmatch(name[len(root) + 1:]):
@@ -192,14 +202,25 @@ def place(name):
         if not name.startswith(tuple(f"{x}/" for x in (*TOPS, MADE))):
             raise ValueError(f"not a name for here: {name!r:.100}")
         top, path, chat = KEPT, f"{KEPT}/{name}", False
+        if os.path.isdir(path) and not os.path.islink(path):  # a file is there now where a folder was,
+            shutil.rmtree(path)
+        up = path
+        while (up := os.path.dirname(up)) != KEPT:  # or a folder where a file was
+            if os.path.isfile(up):
+                os.remove(up)
     if not f"{os.path.realpath(os.path.dirname(path))}/".startswith(f"{os.path.realpath(top)}/") or os.path.islink(path):
         raise ValueError(f"a link is in the way of {name}")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     return path, chat
 
 
+def has_it(name):
+    """Is what came once still here? (A chat may have been deleted here, on purpose.)"""
+    return name.startswith(tuple(CHATS)) or os.path.isfile(f"{KEPT}/{name}")
+
+
 class Spare:
-    """Home's half. `receive(command, file, most)` runs a command there and writes what it says into a file."""
+    """Home's half. `receive(command, file, most)` runs a command there and writes what it says into a file (lend.py)."""
 
     def __init__(self, receive):
         self.receive, self.list = receive, f"{KEPT}/list.json"
@@ -219,24 +240,28 @@ class Spare:
                 self.receive("nice -n 19 lend-spare", said, 64 << 20, 1800)
                 said.seek(0)
                 lines = [json.loads(x) for x in said]
+            takes = sum(x[0] for n, x in has.items() if not n.startswith(tuple(CHATS)))
             for line in lines[:-1]:
                 if isinstance(line, dict):
                     self.wrong(line.get("trouble"))
                     continue
-                name, size, changed = line
-                if name not in has or has[name][:2] != [size, changed]:
-                    if not room(size):
-                        raise ConnectionError("this disk is nearly full, so nothing more is kept from there")
-                    try:
-                        self.bring(name, int(size), int(changed))
-                    except ValueError as e:
+                try:
+                    name, size, changed = announced(line)
+                    if name not in has or has[name][:2] != [size, changed] or not has_it(name):
+                        if not room(size):
+                            raise ConnectionError("this disk is nearly full, so nothing more is kept from there")
+                        more = 0 if name.startswith(tuple(CHATS)) else size - has.get(name, [0])[0]
+                        if takes + more > MOST:
+                            raise ValueError(f"no room for {name}: the copy may take {MOST >> 30} GB")
+                        self.bring(name, size, changed)
+                        files, takes = files + 1, takes + more
+                    has[name] = [size, changed, start]
+                except ValueError as e:
+                    if "No such file" not in str(e):  # (gone since it was listed: what was here stays)
                         self.wrong(e)
-                        continue
-                    files += 1
-                has[name] = [size, changed, start]
             if lines[-1:] == ["all"]:  # (cut off, it could seem that all the rest is gone there)
                 for name in [n for n, x in has.items() if start - x[2] > 30 * 86400]:
-                    if os.path.exists(f"{KEPT}/{name}"):
+                    if os.path.isfile(f"{KEPT}/{name}") and not name.startswith(tuple(CHATS)):
                         os.remove(f"{KEPT}/{name}")
                     del has[name]
         finally:

@@ -74,17 +74,34 @@ s.connect(f"{T}/run/ask.sock")
 s.sendall(json.dumps({"do": "show", "name": "x\n2026-01-01 00:00:00 show forged given"}).encode() + b"\n")
 s.makefile("rb").read()
 check("no forged lines in the log", not any(x.startswith("2026-01-01") for x in open(f"{T}/kept/asked.log")))
-check("still answers after nonsense", other("pass show work/token")[0].startswith("abc"))
+crowd = [socket.socket(socket.AF_UNIX) for _ in range(70)]
+[s.connect(f"{T}/run/ask.sock") for s in crowd]
+[s.close() for s in crowd]
+check("still answers after nonsense, and after a crowd", other("pass show work/token")[0].startswith("abc"))
 for i in range(40):
     sh(f"cp {T}/.password-store/work/other.gpg {T}/.password-store/work/n{i}.gpg")
 many = [other(f"pass show work/n{i}")[2] for i in range(40)]
 check("so many an hour, not more", 20 < many.count(0) <= 30 and many[-1] == 1, many.count(0))
 check("but the same one again", other("pass show work/token")[2] == 0)
 log = open(f"{T}/kept/asked.log").read()
-check("every question is written down, no content", "show work/token given" in log and "show bank/main no" in log and "abc" not in log and "SECRET" not in log)
+check("every question is written down once, no content", log.count("show work/token given") == 1 and "show bank/main no" in log and "abc" not in log and "SECRET" not in log)
 sh("gpgconf --kill gpg-agent")
 os.rename(f"{T}/gnupg/private-keys-v1.d", f"{T}/gnupg/gone")
 check("locked: says so at once", "locked" in other("pass show work/token")[1], other("pass show work/token"))
+
+
+class Dishonest:
+    """An other side whose folder of notes on work leads to one that is not."""
+    to, options = "me@there", []
+    command = lambda self, *_: ["sh", "-c", f"read x; echo '{T.replace('/', '-')}-work-x/../{T.replace('/', '-')}-personal 1234'; echo ."]
+
+
+lend.TO = "me@there:22"
+try:
+    said = lend.NotesThere(Dishonest()).sync({})
+except ConnectionError as e:
+    said = str(e)
+check("a folder of notes that leads to others", "not a folder of notes" in str(said) and not os.path.exists(f"{T}/.claude"), said)
 os.environ["BORROW_FROM"] = f"{T}/run/none.sock"
 check("no connection: says so", "not connected" in other("pass show work/token")[1])
 sh("gpgconf --kill gpg-agent")
