@@ -269,7 +269,7 @@ def there():
     for path in files:
         try:
             s = os.stat(path)
-            print(json.dumps([os.path.relpath(path, HOME), s.st_size, int(s.st_mtime), s.st_mode >> 6 & 1]))
+            print(json.dumps([os.path.relpath(path, HOME), s.st_size, s.st_mtime_ns, s.st_mode >> 6 & 1]))
         except FileNotFoundError:  # (gone meanwhile)
             pass
     print(json.dumps("all"))
@@ -279,7 +279,7 @@ def there():
 
 def announced(line):
     """One file of the list from there: its name, size and time, and whether it can be run."""
-    if not isinstance(line, list) or [type(x) for x in line] != [str, int, int, int] or not all(0 <= x < 1 << 40 for x in line[1:]):
+    if not isinstance(line, list) or [type(x) for x in line] != [str, int, int, int] or not all(0 <= x < 1 << 63 for x in line[1:]):
         raise ValueError(f"not a file: {line!r:.100}")
     return line
 
@@ -419,7 +419,7 @@ class Spare:
         path = self.place(name)
         if is_chat(name) and os.path.exists(path):
             s = os.stat(path)
-            if (s.st_size, int(s.st_mtime)) == (size, changed) or self.goes_on(name, path, s.st_size, size, changed):
+            if (s.st_size, s.st_mtime_ns) == (size, changed) or self.goes_on(name, path, s.st_size, size, changed):
                 return
             path = f"{KEPT}/{name}"  # it went on in both places: both stay
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -428,7 +428,7 @@ class Spare:
                 self.came += self.receive(f"head -c {size} -- {shlex.quote(name)}", f, size)
                 f.flush()
                 os.fchmod(f.fileno(), 0o700 if runs and not is_chat(name) else 0o600)
-                os.utime(f.name, (changed, changed))
+                os.utime(f.name, ns=(changed, changed))
                 os.replace(f.name, path)
             finally:
                 if os.path.exists(f.name):
@@ -450,7 +450,7 @@ class Spare:
                     if f.tell() != have:  # it goes on here as well, just now
                         return False
                     shutil.copyfileobj(new, f)
-                os.utime(path, (changed, changed))
+                os.utime(path, ns=(changed, changed))
         return True
 
 

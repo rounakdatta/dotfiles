@@ -147,6 +147,12 @@ check("each time what was here is only put aside", [home(x) for x in sorted(glob
       and [home(f"{x}/inside") for x in sorted(glob.glob(f"{K}/work/notes.txt.was-*", root_dir=HOME))] == [None, "loose"], os.listdir(f"{HOME}/{K}/work"))
 time.time = clock
 
+for i, content in enumerate(("one", "two")):
+    write("work/plans/twice", content), os.utime(f"{THERE}/work/plans/twice", ns=(10**18 + i * 10**7,) * 2)
+    kept.fetch()
+check("one that changes twice within a second", home(f"{K}/work/plans/twice") == "two", home(f"{K}/work/plans/twice"))
+
+
 def meanwhile(command, *rest, **more):
     """A file is deleted there between the list and its turn."""
     if "notes.txt" in command:
