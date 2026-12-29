@@ -164,13 +164,19 @@ in
                 repo_url="https://github.com/''${repo_path}.git"
                 repo_cache_dir="$EXTERNAL_CACHE_DIR/$(printf '%s' "''${repo_path}" | tr '/' '_')"
 
+                # A repository that can't be read (not signed in to GitHub yet,
+                # say) costs its own skills, not every step after this one.
                 if [ ! -d "$repo_cache_dir/.git" ]; then
-                  git clone -b "$ref" "$repo_url" "$repo_cache_dir"
-                else
-                  git -C "$repo_cache_dir" fetch origin "$ref"
+                  if ! git clone -b "$ref" "$repo_url" "$repo_cache_dir"; then
+                    echo "note: skipping $skill_name: $repo_path can't be read" >&2
+                    continue
+                  fi
+                elif git -C "$repo_cache_dir" fetch origin "$ref"; then
                   git -C "$repo_cache_dir" checkout "$ref" || true
                   git -C "$repo_cache_dir" reset --hard "origin/$ref"
                   git -C "$repo_cache_dir" clean -fd
+                else
+                  echo "note: $repo_path not fetched; keeping the $skill_name already here" >&2
                 fi
 
                 resolved_skill_dir="$repo_cache_dir/''${subpath}"
