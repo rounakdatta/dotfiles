@@ -138,7 +138,7 @@ def door():
 
 
 def serve_browser(which, path, connection):
-    b = CONFIG["browsers"][which]
+    b, tabs = CONFIG["browsers"][which], browser.Tabs()
     profile = os.path.expanduser(b["profile"])
 
     class Relay(socketserver.BaseRequestHandler):
@@ -151,7 +151,7 @@ def serve_browser(which, path, connection):
                     port = browser.running(profile, browser.flags(door()))
                 if port is None:
                     raise ConnectionError("it does not start")
-                browser.Borrowed(self.request, port, connection.bring, connection.send, lambda x: log(f"browser {which}:", x)).serve()
+                browser.Borrowed(self.request, port, tabs, connection.bring, connection.send, lambda x: log(f"browser {which}:", x)).serve()
             except (OSError, ValueError, subprocess.SubprocessError) as e:
                 log(f"browser {which}:", e)
                 try:
@@ -159,7 +159,19 @@ def serve_browser(which, path, connection):
                 except OSError:
                     pass
 
+    def tidy():
+        while True:
+            time.sleep(60)
+            try:
+                if tabs.since and (port := browser.running(profile, [])):
+                    tabs.tidy(port)
+                elif tabs.since:
+                    tabs.since.clear()  # (that browser is gone, and they with it)
+            except OSError as e:
+                log(f"browser {which}:", e)
+
     listen(path, Relay)
+    threading.Thread(target=tidy, daemon=True).start()
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

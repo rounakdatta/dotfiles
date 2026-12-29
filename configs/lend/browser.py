@@ -3,22 +3,23 @@
 Whoever drives a Chrome can also have it open files from the disk here, save to that disk, hand out its
 cookies and visit what only listens here. So the other side never gets the debug port itself but this
 relay, which reads every command:
+  - it sees the tabs it opened itself, and what these open. The others are mine, or a chat's here;
   - only what works on pages, and only on web pages: no cookies, no file:, none of Chrome's own pages;
-  - a file to upload is fetched from the other side, and a download is sent there;
-  - the browser must have been started with FLAGS, which close this computer's own network to its pages.
+  - a file to upload is fetched from the other side, and a download of its tabs is sent there;
+  - the browser must have been started with flags(), which close this computer's own network to its pages.
 """
-import base64, http.client, json, os, re, shutil, socket, struct, tempfile, threading, time
+import base64, collections, http.client, json, os, re, shutil, socket, struct, tempfile, threading, time
 
-WORK = set("Accessibility CSS Console DOM DOMSnapshot DOMStorage Debugger Emulation Fetch IO Input Inspector Log "
-           "Network Overlay Page Performance Runtime Security Target".split())
-ALSO = {"Browser.getVersion", "Browser.getWindowForTarget", "Browser.getWindowBounds", "Browser.setWindowBounds",
-        "Browser.setContentsSize", "Browser.setDownloadBehavior"}
+ON_A_PAGE = set("Accessibility CSS Console DOM DOMSnapshot DOMStorage Debugger Emulation Fetch IO Input Inspector Log "
+                "Network Overlay Page Performance Runtime Security".split())
+ANYWHERE = {"Browser.getVersion", "Browser.getWindowForTarget", "Browser.setDownloadBehavior", "Target.getTargets", "Target.getTargetInfo",
+            "Target.setDiscoverTargets", "Target.setAutoAttach", "Target.createTarget", "Target.closeTarget", "Target.activateTarget",
+            "Target.attachToTarget", "Target.detachFromTarget"}
 NOT = {"Network.getCookies", "Network.getAllCookies", "Network.setCookie", "Network.setCookies", "Network.deleteCookies",
        "Network.clearBrowserCookies", "Network.clearBrowserCache", "Network.loadNetworkResource", "DOM.getFileInfo",
-       "Page.setDownloadBehavior", "Target.sendMessageToTarget", "Target.exposeDevToolsProtocol", "Target.setRemoteLocations",
-       "Target.attachToBrowserTarget"}
+       "Page.setDownloadBehavior"}
 OURS = 1 << 30  # the number of our own questions
-SILENT = {"Browser.close"}  # "done", and nothing happens: others work in this browser too
+SAVED = os.path.expanduser("~/Downloads")  # where this browser saves anyway
 COOKIES = (b'"Network.requestWillBeSentExtraInfo"', b'"Network.responseReceivedExtraInfo"')  # these carry them
 
 
@@ -97,18 +98,48 @@ def frame(kind, data, masked=False):
 # -- the relay -------------------------------------------------------------------------------------
 
 def web(url):
-    return url in ("", "about:blank", "about:srcdoc") or url.split(":")[0].lower() in ("http", "https", "data", "blob")
+    return url == "" or url.startswith(("about:blank", "about:srcdoc")) or url.split(":")[0].lower() in ("http", "https", "data", "blob")
+
+
+class Tabs(dict):
+    """What the other side opened in one browser, over all its connections: id -> does it show a web page now."""
+
+    def __init__(self):
+        self.users, self.since = collections.Counter(), {}  # tab -> how many have it now, and since when it was here or let go
+
+    def opened(self, target, kind="page"):
+        self[target] = True
+        if kind == "page":
+            self.since[target] = time.time()
+
+    def gone(self, target):
+        self.pop(target, None), self.since.pop(target, None), self.users.pop(target, None)
+
+    def let_go(self, target):
+        self.users[target] -= 1
+        if target in self.since:
+            self.since[target] = time.time()
+
+    def tidy(self, port, after=1800):
+        """Closes those nobody there has had open for a while."""
+        for target, since in list(self.since.items()):
+            if self.users[target] < 1 and time.time() - since > after:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("GET", f"/json/close/{target}")
+                c.getresponse().read()
+                self.gone(target)
 
 
 class Borrowed:
-    """One connection from the other side to a browser here. `bring(there, here)` and `send(here, there)`
-    move a file; `log(words)` writes down what was refused."""
+    """One connection from the other side to a browser here. `tabs` are its tabs in it, `bring(there, here)` and
+    `send(here, there)` move a file, `log(words)` writes down what was refused."""
 
-    def __init__(self, client, port, bring, send, log):
-        self.client, self.port, self.bring, self.send, self.log = client, port, bring, send, log
+    def __init__(self, client, port, tabs, bring, send, log):
+        self.client, self.port, self.tabs, self.bring, self.send, self.log = client, port, tabs, bring, send, log
         self.lock, self.asking = threading.Lock(), threading.Lock()
-        self.hidden, self.sessions = set(), {}  # targets not lent; session -> target
-        self.lists, self.folder, self.saves_to = set(), None, None
+        self.sessions, self.frames = {}, set()  # session -> its target; the frames in their pages
+        self.lists, self.opening, self.held = set(), set(), []  # questions for lists and for new tabs; what waits for the latter
+        self.folder, self.saves_to, self.by_number, self.loads = None, None, False, {}
 
     def serve(self):
         f = self.client.makefile("rb")
@@ -125,7 +156,7 @@ class Borrowed:
         c.request("GET", path, headers={"Host": headers.get("host", "127.0.0.1")})
         body = c.getresponse().read()
         if path != "/json/version":
-            body = json.dumps([t for t in json.loads(body) if web(t["url"])]).encode()
+            body = json.dumps([t for t in json.loads(body) if self.tabs.get(t["id"]) and web(t["url"])]).encode()
         self.client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
 
     def relay(self, f, path, headers):
@@ -144,19 +175,19 @@ class Borrowed:
         except (OSError, ConnectionError):
             pass
         finally:
-            try:
-                if self.saves_to:  # the browser saves where it did before
-                    self.ask({"id": OURS, "method": "Browser.setDownloadBehavior", "params": {"behavior": "default"}})
-                    time.sleep(.2)
-            except OSError:  # (it is gone)
-                pass
-            for s in (self.browser, self.client):
-                try:
-                    s.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
+            self.hang_up()
+            back.join(5)
+            for target in self.sessions.values():
+                self.tabs.let_go(target)
             if self.folder:
                 shutil.rmtree(self.folder, ignore_errors=True)
+
+    def hang_up(self):
+        for s in (self.browser, self.client):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def ask(self, question):
         with self.asking:
@@ -186,38 +217,38 @@ class Borrowed:
 
     def allows(self, q):
         """True: goes on, as it now is. False: nothing is done, and the other side hears that it was."""
-        method, params = str(q.get("method")), q.get("params") or {}
-        if not isinstance(q.get("id"), int) or q["id"] >= OURS:
+        method, params, number = str(q.get("method")), q.setdefault("params", {}), q.get("id")
+        if not isinstance(number, int) or number >= OURS or number in self.opening | self.lists:
             raise PermissionError("no such number")
-        if method in SILENT:
+        if method == "Browser.close":  # others work in this browser too
             return False
-        if method in NOT or (method.split(".")[0] not in WORK and method not in ALSO):
+        if method in NOT or method not in ANYWHERE and not ("sessionId" in q and method.split(".")[0] in ON_A_PAGE):
             raise PermissionError("not work on a page")
-        if "sessionId" in q and self.sessions.get(q["sessionId"]) in self.hidden | {None}:
-            raise PermissionError("not a web page")
-        if params.get("targetId") in self.hidden:
-            raise PermissionError("not a web page")
+        if "sessionId" in q and not self.tabs.get(self.sessions.get(q["sessionId"])) or "targetId" in params and not self.tabs.get(params["targetId"]):
+            raise PermissionError("not a web page you opened")
         if not web(str(params.get("url", ""))) and method in ("Page.navigate", "Target.createTarget"):
             raise PermissionError("only addresses on the web")
         if method == "Fetch.enable" and any(p.get("requestStage") == "Response" for p in params.get("patterns") or []):
             raise PermissionError("answers carry cookies")
         if method == "Target.getTargets":
-            self.lists.add(q.get("id"))
-        if method == "DOM.setFileInputFiles":
+            self.lists.add(number)
+        elif method == "Target.createTarget":  # (a window of its own: a tab behind another one stands still)
+            q["params"] = {k: v for k, v in params.items() if k in ("url", "width", "height")} | {"newWindow": True}
+            self.opening.add(number)
+        elif method == "DOM.setFileInputFiles":
             params["files"] = [self.fetch(x) for x in params["files"]]
-        if method == "Browser.setDownloadBehavior" and "downloadPath" in params:
-            self.saves_to = params["downloadPath"]
-            params["downloadPath"], params["eventsEnabled"] = self.room("saved"), True
+        elif method == "Input.dispatchDragEvent" and params.get("data", {}).get("files"):
+            params["data"]["files"] = [self.fetch(x) for x in params["data"]["files"]]
+        elif method == "Browser.setDownloadBehavior":
+            if "downloadPath" not in params:
+                return False
+            self.saves_to, self.by_number = params["downloadPath"], params.get("behavior") == "allowAndName"
+            q["params"] = {"behavior": "allow", "downloadPath": SAVED, "eventsEnabled": True}  # (without questions)
         return True
 
-    def room(self, name):
-        self.folder = self.folder or tempfile.mkdtemp(prefix="lent-")
-        path = f"{self.folder}/{name}"
-        os.makedirs(path, exist_ok=True)
-        return path
-
     def fetch(self, there):
-        here = f"{tempfile.mkdtemp(dir=self.room('sent'))}/{os.path.basename(there)}"
+        self.folder = self.folder or tempfile.mkdtemp(prefix="lent-")
+        here = f"{tempfile.mkdtemp(dir=self.folder)}/{os.path.basename(there)}"
         try:
             self.bring(there, here)
         except Exception as e:
@@ -231,51 +262,87 @@ class Borrowed:
                     with self.lock:
                         self.client.sendall(frame(kind, data))
                     continue
-                head = data[:90]
+                head, session = data[:90], re.search(rb'"sessionId":"([^"]+)"}$', data[-90:])
                 if any(x in head for x in COOKIES) or data.startswith(b'{"id":%d,' % OURS):
                     continue
-                if b'"Target.' in head or b'"Browser.download' in head or self.lists:
-                    data = self.looks(json.loads(data))
-                if data:
+                if (any(x in head for x in (b'"Target.', b'"Browser.', b'"Page.frameAttached"')) or self.lists or self.opening
+                        or session and session[1].decode() not in self.sessions):
+                    for m in self.looks(json.loads(data)):
+                        self.tell(m)
+                else:
                     self.tell(data)
         except (OSError, ConnectionError):
             pass
-        for s in (self.client, self.browser):
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+        self.hang_up()
+
+    def theirs(self, tab, session=None):
+        """Is this one they opened, or something out of one of theirs? If so, does it show a web page?"""
+        target = tab["targetId"]
+        if target not in self.tabs and (tab.get("openerId") in self.tabs or session in self.sessions):
+            self.tabs.opened(target, tab["type"])
+        if target in self.tabs:
+            self.tabs[target] = web(tab["url"])
+        return self.tabs.get(target)
 
     def looks(self, m):
-        """What the browser says about its tabs: the other side sees only web pages."""
-        method, params = m.get("method", ""), m.get("params", {})
-        if m.get("id") in self.lists and "method" not in m:
-            self.lists.discard(m["id"])
-            tabs = m.get("result", {}).get("targetInfos", [])
-            [self.mark(t) for t in tabs]
+        """What of this the other side hears: a list, since what came before a new tab's number waits for it."""
+        method, params, answer = m.get("method", ""), m.get("params", {}), None if "method" in m else m.get("id")
+        if answer in self.opening:
+            self.opening.discard(answer)
+            if target := m.get("result", {}).get("targetId"):
+                self.tabs.opened(target)
+            held, self.held = self.held, []
+            return [x for h in held for x in self.looks(h)] + [m]
+        if answer in self.lists:
+            self.lists.discard(answer)
             if "result" in m:
-                m["result"]["targetInfos"] = [t for t in tabs if t["targetId"] not in self.hidden]
-        elif method in ("Target.targetCreated", "Target.targetInfoChanged", "Target.attachedToTarget"):
-            tab = params["targetInfo"]
-            self.mark(tab)
-            if method == "Target.attachedToTarget":
-                self.sessions[params["sessionId"]] = tab["targetId"]
-            if tab["targetId"] in self.hidden:
-                if method == "Target.attachedToTarget":  # nobody there will let it go on, so we do
+                m["result"]["targetInfos"] = [t for t in m["result"]["targetInfos"] if self.theirs(t)]
+            return [m]
+        unknown = "sessionId" in m and m["sessionId"] not in self.sessions
+        if method in ("Target.targetCreated", "Target.targetInfoChanged", "Target.attachedToTarget"):
+            if unknown or not self.theirs(params["targetInfo"], m.get("sessionId")):
+                if self.opening:
+                    self.held.append(m)
+                elif method == "Target.attachedToTarget":  # nobody there will let it go on, so we do
                     for do, with_ in (("Runtime.runIfWaitingForDebugger", {"sessionId": params["sessionId"]}),
                                       ("Target.detachFromTarget", {"params": {"sessionId": params["sessionId"]}})):
                         self.ask({"id": OURS, "method": do} | with_)
-                return None
-        elif method == "Browser.downloadProgress" and params.get("state") == "completed" and self.saves_to:
-            for name in os.listdir(self.room("saved")):
-                if not name.endswith(".crdownload"):
-                    here = f"{self.room('saved')}/{name}"
-                    self.send(here, f"{self.saves_to}/{name}")
+                return []
+            if method == "Target.attachedToTarget":
+                self.sessions[params["sessionId"]] = target = params["targetInfo"]["targetId"]
+                self.tabs.users[target] += 1
+        elif unknown:
+            self.held += [m] if self.opening else []
+            return []
+        elif method == "Target.detachedFromTarget":
+            if params["sessionId"] not in self.sessions:
+                return []
+            self.tabs.let_go(self.sessions.pop(params["sessionId"]))
+        elif method in ("Target.targetDestroyed", "Target.targetCrashed"):
+            if params["targetId"] not in self.tabs:
+                return []
+            if method == "Target.targetDestroyed":
+                self.tabs.gone(params["targetId"])
+        elif method == "Page.frameAttached":
+            self.frames.add(params["frameId"])
+        elif method == "Browser.downloadWillBegin":
+            if params["frameId"] not in self.tabs and params["frameId"] not in self.frames:
+                return []
+            self.loads[params["guid"]] = params["suggestedFilename"]
+        elif method == "Browser.downloadProgress":
+            if params["guid"] not in self.loads:
+                return []
+            if params["state"] != "inProgress":  # the browser saves as it did before
+                self.ask({k: v for k, v in m.items() if k == "sessionId"} | {"id": OURS, "method": "Browser.setDownloadBehavior", "params": {"behavior": "default", "eventsEnabled": True}})
+            if params["state"] == "completed":
+                here = params.get("filePath") or f"{SAVED}/{self.loads[params['guid']]}"
+                params["filePath"] = f"{self.saves_to}/{params['guid'] if self.by_number else os.path.basename(here)}"
+                try:
+                    self.send(here, params["filePath"])
                     os.remove(here)
-            if "filePath" in params:
-                params["filePath"] = f"{self.saves_to}/{os.path.basename(params['filePath'])}"
-        return m
-
-    def mark(self, tab):
-        """Lent as long as it shows a web page."""
-        (self.hidden.discard if web(tab.get("url", "")) else self.hidden.add)(tab["targetId"])
+                except Exception as e:
+                    self.log(f"{here} did not go over: {e}")
+                    params["state"] = "canceled"
+        elif method.startswith("Target."):
+            return []
+        return [m]

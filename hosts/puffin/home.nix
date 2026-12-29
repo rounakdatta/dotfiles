@@ -45,5 +45,8 @@
     };
   };
 
+  # These bring a computer of mine its GPG key and the history of every shell. Neither comes here.
+  home.activation = lib.genAttrs [ "importGpgKey" "trustOwnGpgKey" "restoreAtuin" ] (_: lib.mkForce (lib.hm.dag.entryAnywhere ""));
+
   home.file.".claude/rules/this-computer.md".source = ./rule.md;
 }
