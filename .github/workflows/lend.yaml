@@ -23,5 +23,7 @@ jobs:
       run: python3 -B test_disk.py
     - name: Notes, written on both sides at once
       run: python3 -B test_notes.py 20
+    - name: Work that exists only there, and that machine gone
+      run: python3 -B test_spare.py
     - name: Browsers, on a throwaway Chrome
       run: python3 -B test_browser.py

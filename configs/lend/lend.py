@@ -5,6 +5,7 @@
   lend status       is it up, when were the notes last the same, which passwords were asked for
   lend ssh [CMD…]   a shell or one command over there
   lend open         opens its disk, which is locked after every start; `run` does it by itself when it may (disk.py)
+  lend spare        what is kept here of the work that exists only there; `lend spare restore DIR` brings it back (spare.py)
   lend chrome …     Chrome; with the profile of a browser below it starts so that it may be lent (`lent-chrome`)
 
 For as long as it stands, the other one has (borrow.py is its side):
@@ -13,15 +14,15 @@ For as long as it stands, the other one has (borrow.py is its side):
   - the browsers this computer is signed in with, to work in web pages (browser.py). Cookies stay here.
   - the private sites, whose address is that of LEND_DOOR, and the services in LEND_SERVICES.
 Nothing there can open anything here by itself: hanging up ends all of it. And nothing comes back from
-there but what was asked for, and the notes on work: the others go there and never return, because
-the chats here do what their notes say.
+there but what was asked for, a copy of the work, and the notes on work: the others go there and never
+return, because the chats here do what their notes say.
 
 Without LEND_TO there is nobody to lend to; `lend run` then only keeps the copies of the notes, which
 the nightly backup takes along.
 """
-import collections, fcntl, fnmatch, http.server, json, os, re, shlex, signal, socket, socketserver, subprocess, sys, threading, time
+import collections, fcntl, fnmatch, http.server, json, os, re, shlex, signal, socket, socketserver, subprocess, sys, tempfile, threading, time
 
-import browser, disk, notes
+import browser, disk, notes, spare
 
 HOME = os.path.expanduser("~")
 CONFIG = {"neverEntry": "lend/never", "disk": "", "anHour": 30, "every": 15, "browsers": {}, "bothWays": ["-work"]}
@@ -244,11 +245,29 @@ class Connection:
     def command(self, *args):
         return ["ssh", *self.options, "-o", "ControlMaster=no", self.to, *args]
 
+    def receive(self, command, f, most, timeout=300):
+        """Runs a command there and writes what it says into a file, but no more than `most`. Returns how much."""
+        with tempfile.TemporaryFile() as wrong:
+            p = subprocess.Popen(self.command(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=wrong)
+            late, left = threading.Timer(timeout, p.kill), most
+            late.start()
+            try:
+                while left and (part := p.stdout.read(min(left, 1 << 20))):
+                    f.write(part)
+                    left -= len(part)
+                p.stdout.close()  # (whoever says more than that hears nothing any more)
+                if p.wait() and left:
+                    wrong.seek(0)
+                    raise ConnectionError(wrong.read(4096).decode(errors="replace").strip()[-200:] or f"{command.split()[0]} ended with {p.returncode}")
+            finally:
+                late.cancel()
+                p.kill()
+        return most - left
+
     def bring(self, there, here, most=300 << 20):
         with open(here, "wb") as f:
-            done = subprocess.run(self.command(f"head -c {most} -- {shlex.quote(there)}"), stdout=f, stderr=subprocess.PIPE, timeout=300)
-        if done.returncode or os.path.getsize(here) == most:
-            raise ConnectionError(done.stderr.decode().strip()[-200:] or "too large")
+            if self.receive(f"cat -- {shlex.quote(there)}", f, most) == most:
+                raise ConnectionError("too large")
 
     def send(self, here, there):
         with open(here, "rb") as f:
@@ -323,25 +342,41 @@ def read_status():
         return {}
 
 
-def write_status(**what):
-    with open(f"{STATUS}.new", "w") as f:
-        json.dump(read_status() | what, f)
-    os.replace(f"{STATUS}.new", STATUS)
+def write_status(one_at_a_time=threading.Lock(), **what):
+    with one_at_a_time:
+        with open(f"{STATUS}.new", "w") as f:
+            json.dump(read_status() | what, f)
+        os.replace(f"{STATUS}.new", STATUS)
 
 
 class How(http.server.BaseHTTPRequestHandler):
-    """For the monitoring, which tells me: when the notes were last the same on both sides, and how
-    much others did to the other computer (disk.py)."""
+    """For the monitoring, which tells me: when the notes were last the same on both sides and the
+    work there was last copied, and how much others did to the other computer (disk.py)."""
 
     def do_GET(self):
         its_disk = the_disk()
-        said = json.dumps({"same": read_status().get("same"), "others": len(its_disk.known()["others"]) if its_disk else 0}).encode()
+        s = read_status()
+        said = json.dumps({"same": s.get("same"), "spared": s.get("spared"), "others": len(its_disk.known()["others"]) if its_disk else 0}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(said)))
         self.end_headers()
         self.wfile.write(said)
 
     log_message = lambda *_: None
+
+
+def keep_spare(connection, p):
+    """Once an hour, for as long as this connection stands, a copy of the work that exists only there."""
+    copy = spare.Spare(connection.receive)
+    while p.poll() is None:
+        if time.time() - read_status().get("spared", 0) > 3600:
+            try:
+                files = copy.fetch()
+                write_status(spared=time.time(), spare=[f"{files} files came, {copy.came / 1e6:.1f} MB", *copy.trouble])
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                write_status(spare=[str(e)])
+                time.sleep(600)
+        time.sleep(20)
 
 
 def run():
@@ -384,9 +419,13 @@ def run():
         try:
             connection.tell()
             there = NotesThere(connection)
+            threading.Thread(target=keep_spare, args=(connection, p), daemon=True).start()
             while p.poll() is None:
-                there.sync(all_mine())
-                write_status(same=time.time())
+                if spare.room():
+                    there.sync(all_mine())
+                    write_status(same=time.time(), full=False)
+                else:
+                    write_status(full=True)
                 if its_disk and time.time() - looked > 3600:
                     looked = time.time()
                     write_status(disk=tend(lambda: "open" + "".join(f"\n  {x}" for x in its_disk.look())))
@@ -420,10 +459,14 @@ def status():
         return print("it has never run here")
     ago = lambda t: f"{int(time.time() - t)} s ago" if time.time() - t < 120 else f"{int((time.time() - t) / 60)} min ago"
     print("up" if s.get("up") else "NOT up", f"since {ago(s['since'])}" if s.get("up") and s.get("since") else "", s.get("trouble") or "")
+    if s.get("full"):
+        print("THIS disk is nearly full, so nothing comes over from there")
     if s.get("disk"):
         print("its disk:", s["disk"])
     if s.get("same"):
         print("notes the same on both sides:", ago(s["same"]))
+    if s.get("spare"):
+        print("a copy of the work there:", ago(s["spared"]) if s.get("spared") else "none yet", *s["spare"], sep="\n  ")
     try:
         with open(LOG) as f:
             today = [x for x in f if x.startswith(time.strftime("%F"))]
@@ -444,6 +487,8 @@ if __name__ == "__main__":
     elif what == "open":
         os.makedirs(RUN, mode=0o700, exist_ok=True)
         print(tend(lambda: the_disk().open("--it-was-me" in sys.argv)))
+    elif what == "spare":
+        spare.restore(os.path.abspath(sys.argv[3])) if sys.argv[2:3] == ["restore"] and sys.argv[3:] else spare.show()
     elif what == "ssh":
         c = Connection()
         os.execvp("ssh", c.command(*sys.argv[2:]))
