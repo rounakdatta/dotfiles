@@ -8,16 +8,16 @@
 For as long as it stands, the other one has (borrow.py is its side):
   - passwords, one at a time and by name. Never those listed in the entry lend/never, nor more than so
     many different ones an hour. Every question is written down here.
-  - the browsers this computer is signed in with, to drive. Their cookies stay here.
-  - the private sites and the services in LEND_SITES and LEND_SERVICES.
+  - the browsers this computer is signed in with, to work in web pages (browser.py). Cookies stay here.
+  - the private sites, whose address is that of LEND_DOOR, and the services in LEND_SERVICES.
 Nothing there can open anything here by itself: hanging up ends all of it.
 
 Without LEND_TO there is nobody to lend to; `lend run` then only keeps the copies of the notes, which
 the nightly backup takes along.
 """
-import collections, fcntl, fnmatch, json, os, re, signal, socket, socketserver, subprocess, sys, threading, time
+import collections, fcntl, fnmatch, json, os, re, shlex, signal, socket, socketserver, subprocess, sys, threading, time
 
-import notes
+import browser, notes
 
 HOME = os.path.expanduser("~")
 CONFIG = {"neverEntry": "lend/never", "anHour": 30, "every": 15, "browsers": {}}
@@ -41,6 +41,8 @@ def log(*words):
 class Lender:
     """Answers one question a connection: a line of JSON, answered by a line of JSON and then the content."""
 
+    top = os.path.realpath(f"{HOME}/.password-store")
+
     def __init__(self):
         self.recent = collections.OrderedDict()  # entry -> when it was first asked for, this hour
         self.lock = threading.Lock()
@@ -51,59 +53,54 @@ class Lender:
         return subprocess.run(["pass", *args], input=body, capture_output=True, timeout=timeout, env=env)
 
     def never(self):
-        """The patterns that stay here. None when they cannot be read: then nothing is lent."""
+        """The patterns that stay here. Unless they can be read, nothing is lent."""
         got = self.store("show", CONFIG["neverEntry"])
         if got.returncode:
-            return None
+            raise PermissionError("home's passwords are locked, or its list of those to keep is gone. Run festie-unlock at home")
         return [CONFIG["neverEntry"], *(x.strip() for x in got.stdout.decode().splitlines() if x.strip() and not x.startswith("#"))]
 
-    def refuses(self, name, counts=True):
-        """Why this entry stays here, or None."""
-        if not re.fullmatch(r"[^\0-\x1f/-][^\0-\x1f]*", name) or ".." in name.split("/"):
-            return "that is not the name of an entry"
-        patterns = self.never()
-        if patterns is None:
-            return "home's keyring is locked, or it has no list of what to keep. Run festie-unlock at home"
-        low = name.lower()
-        if any(fnmatch.fnmatchcase(low, p.lower()) or low.startswith(p.lower().rstrip("/*") + "/") for p in patterns):
-            return "home does not lend this one"
-        if counts:
-            with self.lock:
-                now = time.time()
-                while self.recent and now - next(iter(self.recent.values())) > 3600:
-                    self.recent.popitem(last=False)
-                if name not in self.recent and len(self.recent) >= CONFIG["anHour"]:
-                    return f"{len(self.recent)} different passwords within an hour: home waits until that has calmed down"
-                self.recent.setdefault(name, now)
-        return None
-
-    def answer(self, ask, body):
-        what, name = ask.get("do"), str(ask.get("name", "")).strip("/")
-        if what == "show":
-            why = self.refuses(name)
-            if why:
-                return why, b""
-            got = self.store("show", name)
-            return (None, got.stdout) if got.returncode == 0 else (got.stderr.decode().strip() or "pass failed", b"")
-        if what == "insert":  # a new one; what is there already is changed at home only
-            why = self.refuses(name)
-            if why or os.path.exists(f"{HOME}/.password-store/{name}.gpg"):
-                return why or "there is one already; change it at home", b""
-            got = self.store("insert", "-m", name, body=body)
-            return (None, b"") if got.returncode == 0 else (got.stderr.decode().strip() or "pass failed", b"")
-        if what == "names":
-            patterns = self.never()
-            if patterns is None:
-                return "home's keyring is locked", b""
-            top = f"{HOME}/.password-store"
-            found = (os.path.relpath(os.path.join(d, f), top)[:-4] for d, _, fs in os.walk(top) for f in fs if f.endswith(".gpg"))
-            return None, "\n".join(sorted(n for n in found if not self.refuses_by(patterns, n))).encode()
-        return "home does not know that question", b""
-
     @staticmethod
-    def refuses_by(patterns, name):
+    def kept(patterns, name):
         low = name.lower()
         return any(fnmatch.fnmatchcase(low, p.lower()) or low.startswith(p.lower().rstrip("/*") + "/") for p in patterns)
+
+    def entry(self, name):
+        """The file of an entry that may be lent. Its real path decides, whatever way it was written."""
+        path = os.path.realpath(f"{self.top}/{name}.gpg")
+        if not name or name[0] in "-/" or any(ord(c) < 32 for c in name) or not path.startswith(self.top + "/"):
+            raise PermissionError("that is not the name of an entry")
+        patterns = self.never()
+        if self.kept(patterns, name) or self.kept(patterns, os.path.relpath(path, self.top)[:-4]):
+            raise PermissionError("home does not lend this one")
+        return path
+
+    def count(self, path):
+        with self.lock:
+            now = time.time()
+            while self.recent and now - next(iter(self.recent.values())) > 3600:
+                self.recent.popitem(last=False)
+            if path not in self.recent and len(self.recent) >= CONFIG["anHour"]:
+                raise PermissionError(f"{len(self.recent)} different passwords within an hour. Home waits until that has calmed down")
+            self.recent.setdefault(path, now)
+
+    def answer(self, ask, body):
+        what, name = ask["do"], str(ask.get("name", "")).strip("/")
+        if what == "names":
+            patterns = self.never()
+            found = (os.path.relpath(os.path.join(d, f), self.top)[:-4] for d, _, fs in os.walk(self.top) for f in fs if f.endswith(".gpg"))
+            return "\n".join(sorted(n for n in found if not self.kept(patterns, n))).encode()
+        if what not in ("show", "insert"):
+            raise PermissionError("home does not know that question")
+        path = self.entry(name)
+        if what == "insert" and os.path.exists(path):  # what is there already is changed at home only
+            raise PermissionError("there is one already. Change it at home")
+        if what == "show" and not os.path.isfile(path):
+            raise PermissionError("it is not in the password store")
+        self.count(path)
+        got = self.store("show", name) if what == "show" else self.store("insert", "-m", name, body=body)
+        if got.returncode:
+            raise PermissionError(got.stderr.decode().strip().split("\n")[-1] or "pass failed")
+        return got.stdout if what == "show" else b""
 
     def serve(self, path):
         lender = self
@@ -112,14 +109,17 @@ class Lender:
             timeout = 40
 
             def handle(self):
+                asked, problem, content = "", None, b""
                 try:
                     ask = json.loads(self.rfile.readline(65536))
-                    body = self.rfile.read(int(ask.get("bytes", 0)))
-                    problem, content = lender.answer(ask, body)
+                    asked = re.sub(r"[\0-\x1f]", "?", f"{ask['do']} {ask.get('name', '')}")[:200]
+                    content = lender.answer(ask, self.rfile.read(min(int(ask.get("bytes", 0)), 1 << 20)))
+                except PermissionError as e:
+                    problem = str(e)
                 except Exception as e:  # a broken question must not end the service
-                    ask, problem, content = {}, f"{type(e).__name__}", b""
+                    problem = f"home did not understand ({type(e).__name__})"
                 with open(LOG, "a") as f:
-                    f.write(f"{time.strftime('%F %T')} {ask.get('do')} {ask.get('name', '')} {'no: ' + problem if problem else 'given'}\n")
+                    f.write(f"{time.strftime('%F %T')} {asked} {'no: ' + problem if problem else 'given'}\n")
                 self.wfile.write(json.dumps({"no": problem} if problem else {"ok": True}).encode() + b"\n" + content)
 
         listen(path, Question)
@@ -127,50 +127,34 @@ class Lender:
 
 # -- browsers --------------------------------------------------------------------------------------
 
-def browser_port(which):
-    """Where that browser answers; started if it is not running."""
+def door():
+    """The private sites' address; every private name leads to it."""
+    return socket.gethostbyname(os.environ["LEND_DOOR"]) if os.environ.get("LEND_DOOR") else ""
+
+
+def serve_browser(which, path, connection):
     b = CONFIG["browsers"][which]
-    port_file = os.path.expanduser(b["profile"]) + "/DevToolsActivePort"
-    for attempt in range(2):
-        try:
-            with open(port_file) as f:
-                port = int(f.readline())
-            with socket.create_connection(("127.0.0.1", port), 3):
-                return port
-        except (OSError, ValueError):
-            if attempt == 0:
-                log("starting the browser", which)
-                subprocess.run(b["start"], shell=True, capture_output=True, timeout=90)
-    raise ConnectionError(f"the browser {which} does not start")
+    profile = os.path.expanduser(b["profile"])
 
-
-def serve_browser(which, path):
     class Relay(socketserver.BaseRequestHandler):
         def handle(self):
             try:
-                there = socket.create_connection(("127.0.0.1", browser_port(which)), 5)
-            except Exception as e:
-                return log("browser", which, e)
-            there.settimeout(None)
-            back = threading.Thread(target=pump, args=(there, self.request), daemon=True)
-            back.start()
-            pump(self.request, there)
-            back.join()
+                port = browser.running(profile, browser.flags(door()))
+                if port is None:
+                    log("starting the browser", which)
+                    subprocess.run(b["start"], shell=True, capture_output=True, timeout=90)
+                    port = browser.running(profile, browser.flags(door()))
+                if port is None:
+                    raise ConnectionError("it does not start")
+                browser.Borrowed(self.request, port, connection.bring, connection.send, lambda x: log(f"browser {which}:", x)).serve()
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                log(f"browser {which}:", e)
+                try:
+                    self.request.sendall(f"HTTP/1.1 503 Not lent\r\nConnection: close\r\n\r\n{e}\n".encode())
+                except OSError:
+                    pass
 
     listen(path, Relay)
-
-
-def pump(source, sink):
-    try:
-        while data := source.recv(65536):
-            sink.sendall(data)
-    except OSError:
-        pass
-    for s in (source, sink):
-        try:
-            s.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -204,15 +188,15 @@ def ssh_options():
 def forwards():
     """What the other side finds, and what each leads to here."""
     out = [(f"{AWAY}/home.sock", f"{RUN}/ask.sock")]
-    for i, which in enumerate(sorted(CONFIG["browsers"])):
-        out.append((f"127.0.0.1:{9331 + i}", f"{RUN}/browser-{which}.sock"))
-    for site in filter(None, os.environ.get("LEND_SITES", "").split(",")):
-        address = socket.gethostbyname(site)  # the private door; every private name leads to it
+    out += [(f"127.0.0.1:{port}", f"{RUN}/browser-{which}.sock") for which, port in browser_ports().items()]
+    if address := door():
         out.append((f"{address}:443", f"{address}:443"))
-    for service in filter(None, os.environ.get("LEND_SERVICES", "").split(",")):
-        port, target = service.split("=")
-        out.append((f"0.0.0.0:{port}", target))
+    out += [service.split("=") for service in os.environ.get("LEND_SERVICES", "").split()]
     return out
+
+
+def browser_ports():
+    return {which: 9331 + i for i, which in enumerate(sorted(CONFIG["browsers"]))}
 
 
 class Connection:
@@ -241,6 +225,22 @@ class Connection:
 
     def command(self, *args):
         return ["ssh", *self.options, "-o", "ControlMaster=no", self.to, *args]
+
+    def bring(self, there, here, most=300 << 20):
+        with open(here, "wb") as f:
+            done = subprocess.run(self.command(f"head -c {most} -- {shlex.quote(there)}"), stdout=f, stderr=subprocess.PIPE, timeout=300)
+        if done.returncode or os.path.getsize(here) == most:
+            raise ConnectionError(done.stderr.decode().strip()[-200:] or "too large")
+
+    def send(self, here, there):
+        with open(here, "rb") as f:
+            folder = shlex.quote(os.path.dirname(there))
+            subprocess.run(self.command(f"mkdir -p {folder} && cat > {shlex.quote(there)}"), stdin=f, check=True, capture_output=True, timeout=300)
+
+    def tell(self):
+        """The other side's list of the browsers it can use: profile folder, port."""
+        lines = "".join(f"{os.path.basename(CONFIG['browsers'][w]['profile'])} {port}\n" for w, port in browser_ports().items())
+        subprocess.run(self.command(f"cat > {AWAY}/browsers"), input=lines.encode(), check=True, capture_output=True, timeout=30)
 
 
 class NotesThere:
@@ -318,10 +318,10 @@ def run():
                 mine[n].take()
             write_status(kept=time.time())
             time.sleep(60)
+    connection = Connection()
     Lender().serve(f"{RUN}/ask.sock")
     for which in CONFIG["browsers"]:
-        serve_browser(which, f"{RUN}/browser-{which}.sock")
-    connection = Connection()
+        serve_browser(which, f"{RUN}/browser-{which}.sock", connection)
     while True:
         p = connection.open()
         if p is None:
@@ -335,6 +335,7 @@ def run():
         wait, there = 2, None
         write_status(up=True, since=time.time(), trouble=connection.trouble())
         try:
+            connection.tell()
             there = NotesThere(connection)
             while p.poll() is None:
                 there.sync(mine)
