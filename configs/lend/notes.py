@@ -195,6 +195,10 @@ class Notes:
             self.settle(f, here, kept, live, theirs, self.both(mine, theirs, base))
         for _, now, x in late:
             x[1] = now  # (from here on the copy has it)
+        if f in self.gave:  # (each counts for a minute, and for one look at least, however late that comes)
+            self.gave[f] = [x for x in self.gave[f] if time.time() - x[2] < 60]
+            if not self.gave[f]:
+                del self.gave[f]
 
     def both(self, mine, theirs, base):
         """What the note is to be, from what each side made of it. None: it goes."""
@@ -231,18 +235,15 @@ class Notes:
     def old_in_hand(self, f, mine, base, still_there=False):
         """A writer reads a note, thinks, and writes it back whole. If we changed it in between, what we
         brought is gone from it: then the note to compare with is the one from before."""
-        self.gave[f] = [x for x in self.gave.get(f, []) if time.time() - x[2] < 10]
-        has = set((mine or "").split("\n"))
-        for i, (before, after, _) in enumerate(self.gave[f]):
+        gave, has = self.gave.get(f, []), set((mine or "").split("\n"))
+        for i, (before, after, _) in enumerate(gave):
             brought = set(after.split("\n")) - set(before.split("\n"))
             if mine is not None and brought and not brought & has:
                 base = before
                 if not still_there:  # (what we brought is in the live note all the same)
-                    del self.gave[f][i:]
+                    del gave[i:]
                 self.saved += 1
                 break
-        if not self.gave[f]:
-            del self.gave[f]
         return base
 
     def settle(self, f, here, kept, live, theirs, new):

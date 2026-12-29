@@ -288,13 +288,16 @@ write(home, "grows.md", "goes on\n", "a"), settled()
 check("one that grew too large meanwhile is said once", [x.split(":")[0] for x in said] == ["grows.md"] and not home.wrong and set(read(away, "grows.md").splitlines()) == {"old", "from there", "goes on"}, said, home.wrong, read(away, "grows.md"))
 
 
-def ten_seconds_later():
-    for x in [x for s in (home, away) for files in s.taken.values() for x in files]:
-        x[2] -= 11
+def later(seconds):
+    """So long nobody looked."""
+    for s in (home, away):
+        for x in [x for files in s.taken.values() for x in files]:
+            x[2] -= seconds
+        s.gave = {f: [(before, after, when - seconds) for before, after, when in gave] for f, gave in s.gave.items()}
     settled()
 
 
-ten_seconds_later()
+later(11)
 check("ten seconds later nobody looks any more", not any(s.taken for s in (home, away)), home.taken, away.taken)
 many, notes.OPEN = [f"many{i}.md" for i in range(5)], 3
 for name in many:
@@ -304,9 +307,18 @@ for name in many:
     write(away, name, "from there\n", "a")
 settled()
 first = [read(home, name) for name in many]
-ten_seconds_later()
+later(11)
 check("no more than so many at once, the others a moment later", first == ["old\nfrom there\n"] * 3 + ["old\n"] * 2 and all(read(s, name) == "old\nfrom there\n" for s in (home, away) for name in many), first)
 notes.OPEN = 200
+
+# An agent had read a note before we wrote in it, and writes the old one back, with a line of its own. We look again only a while later.
+for seconds in (15, 100):
+    name = f"stale{seconds}.md"
+    write(home, name, "old\n"), settled(), there_too(name)
+    write(home, name, "old\nfrom here\n"), later(seconds)
+    check(f"an old one that is written back, {seconds} seconds before we look", read(away, name) == read(home, name) and set(read(home, name).splitlines()) == {"old", "from here", "from there"}, read(home, name))
+later(61), write(home, name, "old\nfrom here\n"), settled()
+check("a minute later, what came from there can be deleted here", read(away, name) == read(home, name) == "old\nfrom here\n", read(home, name), read(away, name))
 
 # What is no UTF-8 comes over as it is.
 write(home, "latin.md", b"caf\xe9\n", "wb"), os.utime(f"{home.live}/latin.md", (1, 1)), settled()
