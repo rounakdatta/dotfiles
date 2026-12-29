@@ -11,6 +11,7 @@ Nix is my way of setting up and managing my computers. It's an entirely declarat
 - **ninezeroes** — NixOS (x86_64-linux)
 - **trueswiftie** — macOS (aarch64-darwin)
 - **festie** — standalone home-manager (x86_64-linux), for the agentfest container
+- **puffin** — the same for the work computer: festie with none of my keys, which borrows what it needs from festie (`configs/lend`)
 
 ## How to navigate
 
