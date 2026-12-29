@@ -19,7 +19,7 @@ the chats here do what their notes say.
 Without LEND_TO there is nobody to lend to; `lend run` then only keeps the copies of the notes, which
 the nightly backup takes along.
 """
-import collections, fcntl, fnmatch, json, os, re, shlex, signal, socket, socketserver, subprocess, sys, threading, time
+import collections, fcntl, fnmatch, http.server, json, os, re, shlex, signal, socket, socketserver, subprocess, sys, threading, time
 
 import browser, disk, notes
 
@@ -312,16 +312,36 @@ class NotesThere:
                 self.same[name] = here
 
 
-def write_status(**what):
-    path = f"{notes.KEPT}/status.json"
+STATUS = f"{notes.KEPT}/status.json"
+
+
+def read_status():
     try:
-        with open(path) as f:
-            old = json.load(f)
+        with open(STATUS) as f:
+            return json.load(f)
     except (FileNotFoundError, ValueError):
-        old = {}
-    with open(f"{path}.new", "w") as f:
-        json.dump(old | what, f)
-    os.replace(f"{path}.new", path)
+        return {}
+
+
+def write_status(**what):
+    with open(f"{STATUS}.new", "w") as f:
+        json.dump(read_status() | what, f)
+    os.replace(f"{STATUS}.new", STATUS)
+
+
+class How(http.server.BaseHTTPRequestHandler):
+    """For the monitoring, which tells me: when the notes were last the same on both sides, and how
+    much others did to the other computer (disk.py)."""
+
+    def do_GET(self):
+        its_disk = the_disk()
+        said = json.dumps({"same": read_status().get("same"), "others": len(its_disk.known()["others"]) if its_disk else 0}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(said)))
+        self.end_headers()
+        self.wfile.write(said)
+
+    log_message = lambda *_: None
 
 
 def run():
@@ -345,6 +365,8 @@ def run():
             time.sleep(60)
     connection, its_disk, looked = Connection(), the_disk(), 0
     Lender().serve(f"{RUN}/ask.sock")
+    if port := os.environ.get("LEND_STATUS_PORT"):
+        threading.Thread(target=http.server.ThreadingHTTPServer(("", int(port)), How).serve_forever, daemon=True).start()
     for which in CONFIG["browsers"]:
         serve_browser(which, f"{RUN}/browser-{which}.sock", connection)
     while True:
@@ -365,7 +387,7 @@ def run():
             while p.poll() is None:
                 there.sync(all_mine())
                 write_status(same=time.time())
-                if its_disk and time.time() - looked > 6 * 3600:
+                if its_disk and time.time() - looked > 3600:
                     looked = time.time()
                     write_status(disk=tend(lambda: "open" + "".join(f"\n  {x}" for x in its_disk.look())))
                 time.sleep(CONFIG["every"])
@@ -393,10 +415,8 @@ def tend(what):
 
 
 def status():
-    try:
-        with open(f"{notes.KEPT}/status.json") as f:
-            s = json.load(f)
-    except FileNotFoundError:
+    s = read_status()
+    if not s:
         return print("it has never run here")
     ago = lambda t: f"{int(time.time() - t)} s ago" if time.time() - t < 120 else f"{int((time.time() - t) / 60)} min ago"
     print("up" if s.get("up") else "NOT up", f"since {ago(s['since'])}" if s.get("up") and s.get("since") else "", s.get("trouble") or "")
