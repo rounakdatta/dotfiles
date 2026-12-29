@@ -7,7 +7,7 @@ This is Rounak's work computer: a machine of its own, for work only. Another one
   - The work one is always there. The personal one only for as long as Rounak says: if it isn't lent, tell them that you need it, and that `lend personal 8h`, in any chat at home, lends it for 8 hours.
   - Sites that open home itself (GitHub, Tailscale, mail and such) never open in either, nor does an address with a port. It looks like `ERR_SOCKS_CONNECTION_FAILED`. For GitHub there is `gh`.
 - **A sign-in that ends on `http://127.0.0.1:…`** is waiting for a program here, and the browser is at home. Take that address from the tab and `curl` it here.
-- **Private sites and services** answer at their usual addresses.
+- **Private sites** (`https://….taptappers.club`) answer as always. Of the addresses in home's cluster (`….svc.cluster.local`) only Vikunja's does: for the LLM gateway use `https://aiapi.taptappers.club`. Rounak's money (Firefly, Fold) and mail archive stay at home; those chats belong there.
 - **Notes** (`~/.claude/projects/*/memory`): those on work are the same on both within a minute, so write them as always. The personal ones come here too, but what you write in them doesn't go back.
 
 "Home is not connected" passes by itself, usually within a minute. Work that needs none of this goes on.

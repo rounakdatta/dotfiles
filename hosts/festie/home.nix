@@ -540,6 +540,9 @@ in
         "mailarchives.taptappers.club"
         "home-assistant.taptappers.club"
         "home-cam.taptappers.club"
+        # (and what I own and spend)
+        "firefly.taptappers.club"
+        "fold.taptappers.club"
       ];
       browsers =
         let
