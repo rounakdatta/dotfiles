@@ -227,6 +227,87 @@ settled()
 check("lines beside a zero byte", {"one", "two", "there", "here"} <= set((read(home, "zero.md") or "").replace("\0", "").split()) and read(away, "zero.md") == read(home, "zero.md"), read(home, "zero.md"))
 check("a merge that fails keeps both", set(notes.union("a\n", "a\nb\0\n", "a\nc\n").replace("\0", "").split()) == {"a", "b", "c"})
 
+# Somebody writes in a note at the very moment when a merged one takes its place.
+def just_then(what, name, act):
+    """`act` happens right before `what`, which puts the note there."""
+    module, real = (notes, notes.swap) if what == "swap" else (os, getattr(os, what))
+
+    def later(a, b):
+        if name in (os.path.basename(a), os.path.basename(b)) and home.live in b:
+            setattr(module, what, real)
+            act()
+        return real(a, b)
+
+    setattr(module, what, later)
+
+
+def replaced(name, content):
+    write(home, f".{name}.tmp", content), os.replace(f"{home.live}/.{name}.tmp", f"{home.live}/{name}")
+
+
+def there_too(name):
+    write(away, name, "from there\n", "a"), settled()
+    return read(home, name) == read(away, name) and set(read(home, name).splitlines())
+
+
+for name, what, act in (("in-place.md", "written", lambda: write(home, "in-place.md", "old\nfrom here\n")), ("anew.md", "replaced", lambda: replaced("anew.md", "old\nfrom here\n"))):
+    write(home, name, "old\n"), settled(), just_then("swap", name, act)
+    check(f"a note that is {what} just then keeps both", there_too(name) == {"old", "from here", "from there"}, read(home, name), read(away, name))
+write(home, "open.md", "old\n"), settled()
+with open(f"{home.live}/open.md", "a") as f:
+    first = there_too("open.md")
+    f.write("from here\n")
+settled()
+check("and so does one that somebody had open", first == {"old", "from there"} and set(read(away, "open.md").splitlines()) == {"old", "from here", "from there"} and read(home, "open.md") == read(away, "open.md"), read(home, "open.md"))
+write(home, "older.md", "old\n"), settled(), there_too("older.md"), just_then("swap", "older.md", lambda: write(home, "older.md", "old\nfrom here\n"))
+write(away, "older.md", "more\n", "a"), settled()
+check("even by somebody who had an older one in hand", set(read(home, "older.md").splitlines()) == {"old", "from here", "from there", "more"} and read(home, "older.md") == read(away, "older.md"), read(home, "older.md"))
+write(home, "goes.md", "old\n"), settled(), just_then("swap", "goes.md", lambda: os.remove(f"{home.live}/goes.md"))
+check("one that is deleted just then stays, since the others wrote in it", there_too("goes.md") == {"old", "from there"}, read(home, "goes.md"))
+write(home, "gone.md", "old\n"), settled(), os.remove(f"{away.live}/gone.md")
+just_then("rename", "gone.md", lambda: write(home, "gone.md", "from here\n", "a"))
+settled()
+check("one that is deleted there while somebody writes here stays, too", read(home, "gone.md") == read(away, "gone.md") == "old\nfrom here\n", read(home, "gone.md"), read(away, "gone.md"))
+write(away, "new.md", "from there\n"), just_then("link", "new.md", lambda: write(home, "new.md", "from here\n"))
+settled()
+check("a new one of the same name on both sides", set(read(home, "new.md").splitlines()) == {"from here", "from there"} and read(home, "new.md") == read(away, "new.md"), read(home, "new.md"))
+write(home, "full.md", "old\n"), settled()
+with open(f"{home.live}/full.md", "a") as f:
+    there_too("full.md"), f.write("from here\n")
+real, notes.put = notes.put, lambda *_: (_ for _ in ()).throw(OSError(28, "No space left on device"))
+time.sleep(.02), home.take()
+notes.put, said = real, home.wrong
+settled()
+check("if that can't be kept at once, then later", any("No space" in x for x in said) and set(read(away, "full.md").splitlines()) == {"old", "from here", "from there"} and not home.wrong, said, read(away, "full.md"))
+write(home, "grows.md", "old\n"), settled()
+with open(f"{home.live}/grows.md", "a") as f:
+    there_too("grows.md"), f.write("x" * notes.LARGEST)
+home.take()
+said = home.wrong
+write(home, "grows.md", "goes on\n", "a"), settled()
+check("one that grew too large meanwhile is said once", [x.split(":")[0] for x in said] == ["grows.md"] and not home.wrong and set(read(away, "grows.md").splitlines()) == {"old", "from there", "goes on"}, said, home.wrong, read(away, "grows.md"))
+
+
+def ten_seconds_later():
+    for x in [x for s in (home, away) for files in s.taken.values() for x in files]:
+        x[2] -= 11
+    settled()
+
+
+ten_seconds_later()
+check("ten seconds later nobody looks any more", not any(s.taken for s in (home, away)), home.taken, away.taken)
+many, notes.OPEN = [f"many{i}.md" for i in range(5)], 3
+for name in many:
+    write(home, name, "old\n")
+settled()
+for name in many:
+    write(away, name, "from there\n", "a")
+settled()
+first = [read(home, name) for name in many]
+ten_seconds_later()
+check("no more than so many at once, the others a moment later", first == ["old\nfrom there\n"] * 3 + ["old\n"] * 2 and all(read(s, name) == "old\nfrom there\n" for s in (home, away) for name in many), first)
+notes.OPEN = 200
+
 # What is no UTF-8 comes over as it is.
 write(home, "latin.md", b"caf\xe9\n", "wb"), os.utime(f"{home.live}/latin.md", (1, 1)), settled()
 with open(f"{away.live}/latin.md", "rb") as f:

@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
 """Keeps folders of notes the same on two computers while agents write in them on both.
 
-Agents write in the live folder. Git never does: it works on a copy beside it, and a merged note goes
-into the live folder in one move, only if nobody wrote in it meanwhile. Lines that both sides added are
-all kept. What the live folder held when we last looked is kept too (Seen), because without it nothing
-could tell "added there" from "deleted here". One note that can't be read or written is left out and
-named (Notes.wrong); the others go on.
+Agents write in the live folder. Git never does: it works on a copy beside it, and a merged note takes
+the live one's place in one move. What was there is looked at again a little later: an agent may have
+written in it just then (Notes.late). Lines that both sides added are all kept. What the live folder
+held when we last looked is kept too (Seen), because without it nothing could tell "added there" from
+"deleted here". One note that can't be read or written is left out and named (Notes.wrong); the others
+go on.
 
 Only one side talks to the other (lend.py). There, `lend-notes` waits for its questions on stdin for as
 long as the connection stands, so that it remembers which notes it changed a moment ago.
 """
-import contextlib, fcntl, glob, os, re, stat, subprocess, sys, tempfile, time
+import contextlib, ctypes, fcntl, glob, os, re, stat, subprocess, sys, tempfile, time
 
 LIVE = os.path.expanduser("~/.claude/projects")
 KEPT = os.path.expanduser(os.environ.get("LEND_KEPT", "~/.local/share/lend"))
 FOLDERS = ("-personal", "-work")  # those of my projects; the rest are experiments
 LARGEST = 1 << 20  # what is longer is no note
+OPEN = 200  # so many of the files that we took away are looked at again, at once
 # (What comes from the other side is text, never a link to a file here or a program to run.)
 SAFE = {"core.symlinks": "false", "core.hooksPath": "/dev/null", "submodule.recurse": "false", "transfer.fsckObjects": "true"}
 ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_COUNT": str(len(SAFE)),
@@ -28,20 +30,33 @@ def git(folder, *args):
     return subprocess.run(["git", "-C", folder, *args], capture_output=True, env=ENV, **BYTES)
 
 
+def held(fd):
+    """What is in an open file, without zero bytes: with one, git takes it for no text and keeps only one side's lines."""
+    s = os.fstat(fd)
+    if not stat.S_ISREG(s.st_mode) or s.st_size > LARGEST:
+        raise ValueError("not a file, or over 1 MB, so it is no note")
+    os.lseek(fd, 0, os.SEEK_SET)
+    with open(fd, newline="", closefd=False, **BYTES) as f:
+        return f.read().replace("\0", "")
+
+
 def text(path):
-    """What is in it, without zero bytes: with one, git takes it for no text and keeps only one side's lines. None: there is none."""
+    """What is in it. None: there is none."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
     try:
-        s = os.fstat(fd)
-        if not stat.S_ISREG(s.st_mode) or s.st_size > LARGEST:
-            raise ValueError("not a file, or over 1 MB, so it is no note")
-        with open(fd, newline="", closefd=False, **BYTES) as f:
-            return f.read().replace("\0", "")
+        return held(fd)
     finally:
         os.close(fd)
+
+
+def calm(read):
+    """What `read` gives once it holds still. False: someone is writing, so later."""
+    first = read()
+    time.sleep(.004)
+    return first if first and first == read() and not re.search("[\udc80-\udcff]", first) else False  # (those: cut within a letter)
 
 
 def steady(path):
@@ -52,9 +67,7 @@ def steady(path):
     with contextlib.suppress(FileNotFoundError):  # (being replaced)
         if first and time.time() - os.stat(path).st_mtime > 2:
             return first
-        time.sleep(.004)
-        if first and first == text(path) and not re.search("[\udc80-\udcff]", first):  # (those: cut within a letter)
-            return first
+        return calm(lambda: text(path))
     return False
 
 
@@ -64,6 +77,12 @@ def stamp(path):
         return s.st_mtime_ns, s.st_size, s.st_ino
     except FileNotFoundError:
         return None
+
+
+def swap(a, b):
+    """Two files change places in one move, so that nothing which came to either of them a moment ago is written over."""
+    if ctypes.CDLL(None, use_errno=True).renameat2(-100, os.fsencode(a), -100, os.fsencode(b), 2):  # (from here; RENAME_EXCHANGE)
+        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), b)
 
 
 def put(path, content):
@@ -116,6 +135,7 @@ class Notes:
         self.seen = None
         self.still = {}  # name -> how both files looked when they were last the same
         self.gave = {}  # name -> [(before, after, when)]: what we wrote into a live note a moment ago
+        self.taken = {}  # name -> [[file, what we know to be in it, when]]: the live notes that had to go for that
         self.saved = 0  # times a writer still had the old note in hand, and nothing was lost
         self.newest, self.changed = "", True  # the copy's newest commit, and whether it misses something
         self.wrong = []  # what did not work this time
@@ -143,11 +163,11 @@ class Notes:
 
     def exchange(self):
         """The live folder and the copy take each other's changes."""
-        live = self.names(self.live)
+        live, self.taken = self.names(self.live), {f: files for f, files in self.taken.items() if files}
         if not live and len(self.seen) > 1:  # all of them at once: the folder went, and not each note in it, so they come back
             for f in list(self.seen):
                 self.seen.drop(f)
-        for f in sorted(live | self.names(self.copy) | set(self.seen)):
+        for f in sorted(live | self.names(self.copy) | set(self.seen) | set(self.taken)):
             try:
                 self.one(f, f"{self.live}/{f}", f"{self.copy}/{f}")
             except (OSError, ValueError) as e:
@@ -155,32 +175,60 @@ class Notes:
 
     def one(self, f, here, kept):
         looks = stamp(here), stamp(kept)
-        if None not in looks and self.still.get(f) == looks and f not in self.gave:
+        if None not in looks and self.still.get(f) == looks and f not in self.gave and f not in self.taken:
             return
-        mine = steady(here)
-        if mine is False:
+        live, late = steady(here), self.late(f)
+        if live is False or sum(map(len, self.taken.values())) >= OPEN:  # (later, then)
             return
-        theirs, base = text(kept), self.old_in_hand(f, mine, self.seen.get(f))
-        if mine == theirs:
+        mine = live
+        for before, now, _ in late:
+            mine = now if mine is None else union(before, mine, now)
+        theirs, base = text(kept), self.old_in_hand(f, live, self.seen.get(f))
+        if mine == theirs == live:
             if mine is None:  # deleted on both sides
-                return self.seen.drop(f)
-            self.seen[f] = mine
+                self.seen.drop(f)
+            else:
+                self.seen[f] = mine
             if None not in looks and time.time() - max(looks[0][0], looks[1][0]) / 1e9 > .1:
                 self.still[f] = looks
-            return
-        if mine is None:
-            new = None if theirs == base else theirs  # deleted here; stays if the others wrote in it since
-        elif theirs is None:
-            new = mine if mine != base else None
-        elif mine == base:
-            new = theirs
-        elif theirs == base:
-            new = mine
         else:
-            new = union(base or "", theirs, mine)
-        self.settle(f, here, kept, mine, theirs, new)
+            self.settle(f, here, kept, live, theirs, self.both(mine, theirs, base))
+        for _, now, x in late:
+            x[1] = now  # (from here on the copy has it)
 
-    def old_in_hand(self, f, mine, base):
+    def both(self, mine, theirs, base):
+        """What the note is to be, from what each side made of it. None: it goes."""
+        if mine == theirs:
+            return mine
+        if mine is None:
+            return None if theirs == base else theirs  # deleted here; stays if the others wrote in it since
+        if theirs is None:
+            return mine if mine != base else None
+        if mine == base:
+            return theirs
+        if theirs == base:
+            return mine
+        return union(base or "", theirs, mine)
+
+    def late(self, f):
+        """What agents wrote into the files that we took away: they had one open, or were quicker by a moment. [(what they had, what they made of it, which file)]"""
+        found = []
+        for x in list(self.taken.get(f, [])):
+            file, before, when = x
+            try:
+                now = held(file.fileno())
+                if now != before:
+                    now = calm(lambda: held(file.fileno()))
+            except (OSError, ValueError):  # (that is said once, and then nobody looks at it any more)
+                file.close(), self.taken[f].remove(x)
+                raise
+            if now and now != before:
+                found.append((self.old_in_hand(f, now, before, still_there=True), now, x))
+            elif time.time() - when > (10 if now else 60):  # (False: still at it)
+                file.close(), self.taken[f].remove(x)
+        return found
+
+    def old_in_hand(self, f, mine, base, still_there=False):
         """A writer reads a note, thinks, and writes it back whole. If we changed it in between, what we
         brought is gone from it: then the note to compare with is the one from before."""
         self.gave[f] = [x for x in self.gave.get(f, []) if time.time() - x[2] < 10]
@@ -189,36 +237,50 @@ class Notes:
             brought = set(after.split("\n")) - set(before.split("\n"))
             if mine is not None and brought and not brought & has:
                 base = before
-                del self.gave[f][i:]
+                if not still_there:  # (what we brought is in the live note all the same)
+                    del self.gave[f][i:]
                 self.saved += 1
                 break
         if not self.gave[f]:
             del self.gave[f]
         return base
 
-    def settle(self, f, here, kept, mine, theirs, new):
+    def settle(self, f, here, kept, live, theirs, new):
         if new is None:
-            for path in (here, kept):
-                if os.path.exists(path):
-                    os.remove(path)
+            if theirs is not None:
+                os.remove(kept)
+            if live is not None:
+                self.give(f, here, live, None)
             self.seen.drop(f)
             self.changed = True
             return
         if new != theirs:
             os.replace(put(kept, new), kept)
             self.changed = True
-        if new == mine:
-            self.seen[f] = mine
+        if new == live or not self.give(f, here, live, new):  # (not: the copy has it all, next time)
+            if live is not None:
+                self.seen[f] = live
             return
-        ready = put(here, new)
-        if text(here) == mine:
-            os.replace(ready, here)
-            self.seen[f] = new
-            self.gave.setdefault(f, []).append((mine or "", new, time.time()))
-        else:  # someone was quicker; the copy has it all, next time
-            os.remove(ready)
-            if mine is not None:
-                self.seen[f] = mine
+        self.seen[f] = new
+        self.gave.setdefault(f, []).append((live or "", new, time.time()))
+
+    def give(self, f, here, live, new):
+        """`new` comes in the live note's place (None: it goes), whatever is there by now. False: somebody made or deleted it just then."""
+        away = f"{os.path.dirname(here)}/.{f}.new"
+        try:
+            if new is None:
+                os.rename(here, away)
+            else:
+                put(here, new)
+                swap(away, here) if live is not None else os.link(away, here)
+            if live is not None:
+                self.taken.setdefault(f, []).append([open(away, "rb"), live, time.time()])
+        except (FileNotFoundError, FileExistsError):
+            return False
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(away)
+        return True
 
     def take(self):
         """The live folder's changes go into the copy, as a commit. Returns the newest one ("": there is none)."""
