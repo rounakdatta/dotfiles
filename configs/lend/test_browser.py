@@ -1,9 +1,9 @@
 """python3 test_browser.py: a throwaway Chrome, lent. Work on pages works; nothing of this computer comes out."""
-import atexit, base64, hashlib, http.server, json, os, re, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time, urllib.request
+import atexit, base64, hashlib, http.server, json, os, re, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time, types, urllib.request
 
-import browser
+import browser, gate
 
-PARTS = ("tabs", "walls", "leaks", "tool")
+PARTS = ("tabs", "walls", "closed", "leaks", "tool", "asked")
 if len(sys.argv) < 2:
     runs = [subprocess.Popen([sys.executable, "-B", __file__, part], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for part in PARTS]
     [print(f"== {part}", r.communicate()[0], sep="\n") for part, r in zip(PARTS, runs)]
@@ -30,7 +30,10 @@ class Local(http.server.BaseHTTPRequestHandler):
 
 local = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Local)
 threading.Thread(target=local.serve_forever, daemon=True).start()
-flags = browser.flags(door="100.99.99.99")
+CLOSED = ["example.org", "google.com"]
+real = socket.getaddrinfo  # (somebody else's name can lead to several places)
+socket.getaddrinfo = lambda name, *a, **k: [x for n in (("127.0.0.1", "example.com") if name == "both.example" else (name,)) for x in real(n, *a, **k)]
+flags = browser.flags(gate.Gate(("127.9.9.9", 0), lambda: "100.99.99.99", lambda: CLOSED).server_address)
 
 
 def start(profile, *flags):
@@ -70,7 +73,7 @@ def there(path):
 def lend_out(port):
     class Relay(socketserver.BaseRequestHandler):
         def handle(self):
-            browser.Borrowed(self.request, port, theirs, lambda a, b: shutil.copy(there(a), b), lambda a, b: shutil.copy(a, there(b)), refused.append).serve()
+            browser.Borrowed(self.request, port, theirs, lambda a, b: shutil.copy(there(a), b), lambda a, b: shutil.copy(a, there(b)), refused.append, CLOSED).serve()
 
     relay = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Relay)
     relay.daemon_threads = True
@@ -218,13 +221,18 @@ if PART == "walls":
     check("going to a file by script", "Example Domain" in lent.page(session, "https:"))
 
     P, me, plain = local.server_address[1], socket.gethostbyname(socket.gethostname()), Cdp(PLAIN)
-    names = [f"127.0.0.1:{P}", f"localhost:{P}", f"x.localhost:{P}", f"[::ffff:127.0.0.1]:{P}", f"0.0.0.0:{P}", f"2130706433:{P}", f"localtest.me:{P}", f"{me}:{P}"]
+    gate.PORTS, gate.PATIENCE = (80, 443, P, PORT), 1  # (so that what counts here is where the name leads to)
+    names = [f"127.0.0.1:{P}", f"localhost:{P}", f"x.localhost:{P}", f"localhost.:{P}", f"x.localhost.:{P}", f"127.0.0.1.:{P}", f"[::ffff:127.0.0.1]:{P}", f"0.0.0.0:{P}", f"2130706433:{P}", f"localtest.me:{P}", f"{me}:{P}"]
     tabs = [(n, c, c.tab("https://example.com/#" + n)[1]) for n in names for c in (lent, plain)]
     [c.page(t, "https:") for _, c, t in tabs]
     [c("Page.navigate", t, url=f"http://{n}/") for n, c, t in tabs]
     shown = {(n, c is lent): c.page(t, "http:") for n, c, t in tabs}
     for n in names:
         check(f"this computer's own network, {n}: closed here, open in a plain browser", shown[n, True].startswith("chrome-error:") and SECRET in shown[n, False], shown[n, True], shown[n, False])
+    s = lent.tab(f"http://both.example:{P}/")[1]
+    check("nor by a name that also leads elsewhere", SECRET not in lent.page(s, "http:"), lent.page(s, "http:"))
+    s = lent.tab("http://both.example/")[1]
+    check("  (which gets there)", lent.page(s, "http:").startswith("http://both.example/"), lent.page(s, "http:"))
     back, there_ = lent.tab(f"http://127.0.0.1:{PORT}/json/list")[1], plain.tab(f"http://127.0.0.1:{PORT}/json/list")[1]
     check("the browser's own debug port, the same", "webSocketDebuggerUrl" not in lent.page(back, "http:") and "webSocketDebuggerUrl" in plain.page(there_, "http:"))
     for method, params in {"Storage.getCookies": {}, "Network.getAllCookies": {}, "Network.getCookies": {}, "Network.loadNetworkResource": {"url": "file:///etc/passwd", "options": {}},
@@ -283,6 +291,112 @@ if PART == "walls":
     check("no cookies in what the browser reports (a plain one does report them)",
           "network.responsereceived" in seen[True] and "set-cookie" not in seen[True] and "set-cookie" in seen[False], len(seen[True]), len(seen[False]))
     check("closing the browser", lent("Browser.close") == {} and straight("Browser.getVersion")["product"])
+
+if PART == "closed":
+    lent, plain, straight = Cdp(LENT), Cdp(PLAIN), Cdp(PORT)
+
+    def really(tab):
+        """What it shows, as this computer itself sees it."""
+        return straight.page(straight("Target.attachToTarget", targetId=tab, flatten=True)["sessionId"], "https:")
+
+    for address in ("https://example.org/", "http://www.example.org:80/x", "https://EXAMPLE.org./", "blob:https://example.org/1"):
+        check(f"opening {address}", "stays at home" in str(lent.tab(address)[0]))
+    (tab, t), (_, p) = lent.tab("https://example.com/"), plain.tab("https://example.com/")
+    check("(any other opens)", "Example Domain" in lent.page(t, "https:") and "Example Domain" in plain.page(p, "https:"))
+    check("going there", "stays at home" in str(lent("Page.navigate", t, url="https://www.example.org/")))
+    fetches = "fetch('https://example.org/', {mode: 'no-cors', credentials: 'include'}).then(r => 'came', e => 'did not')"
+    check("a page that asks it for something (a plain browser gets it)", [lent.js(t, fetches), plain.js(p, fetches)] == ["did not", "came"])
+    for c, s in (lent, t), (plain, p):
+        c.js(s, "new Promise(r => { let f = document.createElement('iframe'); f.src = 'https://example.org/'; f.onload = r; document.body.append(f) }).then(() => 1)")
+    said = [[c.page(c("Target.attachToTarget", targetId=x["targetId"], flatten=True)["sessionId"], "https:") for x in c("Target.getTargets")["targetInfos"] if x["type"] == "iframe"]
+            for c in (straight, plain)]
+    check("a page that has it inside (a plain browser shows it)", [len(x) for x in said] == [1, 1] and said[0][0].startswith("chrome-error:") and "Example Domain" in said[1][0], *said)
+    lent("Target.setDiscoverTargets", discover=True)
+    for address in ("https://example.org/", "https://example.org./", "https://accounts.google.com/"):
+        for c, s in (lent, t), (plain, p):
+            c("Page.navigate", s, url="https://example.com/")
+            c.page(s, "https://example.com")
+            c.js(s, f"location = '{address}'")
+        there_, here = plain.page(p, address[:-1]), really(tab)
+        check(f"a page that goes to {address} (a plain browser gets there)", there_.startswith(address[:-1]) and here.startswith("chrome-error:"), there_, here)
+        check("  that tab does nothing there", "stays at home" in str(lent("Runtime.evaluate", t, expression="1")), lent("Runtime.evaluate", t, expression="1"))
+    check("  it can go somewhere else", "errorText" not in lent("Page.navigate", t, url="https://example.com/") and "Example Domain" in lent.page(t, "https:"))
+    for c, s in (lent, t), (plain, p):
+        c("Page.navigate", s, url="https://example.com/")
+        c.page(s, "https://example.com")
+        c("Fetch.enable", s)
+        c.events.clear()
+        c.js(s, "setTimeout(() => { location = 'https://example.org/own' })")
+        until(lambda: [c("Browser.getVersion"), "example.org/own" in json.dumps(c.events)][1], 4)
+    check("a page of their own in its place (a plain browser would take one)", ["Fetch.requestPaused" in json.dumps(c.events) and "example.org/own" in json.dumps(c.events) for c in (lent, plain)] == [False, True],
+          lent.events[-2:], plain.events[-2:])
+    check("  nor does it wait for one", really(tab).startswith("chrome-error:"), really(tab))
+    got = lent("Target.closeTarget", targetId=tab)
+    check("  it can be closed", got.get("success"), got)
+    s = lent.tab("https://www.google.com/robots.txt")[1]
+    check("what other sites need of a closed one", "User-agent" in lent.page(s, "https:"))
+
+if PART == "asked":
+    os.environ |= ENV | {"LEND_TO": "nobody@nowhere:1", "LEND_RUN": f"{T}/run", "LEND_KEPT": f"{T}/kept", "LEND_DOOR": ""}
+    chrome = f"{sys.executable} -B {os.path.abspath('lend.py')} chrome --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --remote-debugging-port=0 --user-data-dir={T}/asked about:blank"
+    start_ = f"rm -f {T}/asked/DevToolsActivePort; {chrome} > {T}/asked.log 2>&1 & for i in $(seq 150); do [ ! -s {T}/asked/DevToolsActivePort ] || break; sleep .1; done"
+    os.makedirs(f"{T}/home/.config", exist_ok=True)
+    with open(f"{T}/home/.config/lend.json", "w") as f:
+        json.dump({"browsers": {"mine": {"profile": f"{T}/asked", "start": start_, "asked": True}}, "closed": ["example.net"]}, f)
+    import lend
+    lend.Lender.never = lambda self: ["homelab", "*example.org*", "bank"]
+    lend.Lender.names = lambda self: ["work/www.example.com", "a/www.example.org/me@example.com", "bank/login.some.co.in", "homelab/key"]
+    atexit.register(browser.close, f"{T}/asked")
+    check("the sites whose passwords stay here", lend.Lender().sites() == {"example.org", "some.co.in"}, lend.Lender().sites())
+    lend.serve_browser("mine", f"{T}/mine.sock", types.SimpleNamespace(bring=None, send=None))
+
+    def knock():
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(f"{T}/mine.sock")
+        s.sendall(b"GET /json/version HTTP/1.1\r\n\r\n")
+        return s.makefile("rb").read().decode()
+
+    said = knock()
+    check("nobody said so, so it is not lent, nor started", "503" in said and "lend mine 8h" in said and browser.process(f"{T}/asked")[0] is None, said)
+    subprocess.run(start_, shell=True, env=os.environ)
+    before = browser.process(f"{T}/asked")[0]
+    check("a chat here has it without walls", before and browser.walls(f"{T}/asked") == [])
+    lend.lend_browser("mine", "8h")
+    said, walls = knock(), browser.walls(f"{T}/asked")
+    check("lent: it starts anew, with the walls", "webSocketDebuggerUrl" in said and walls == browser.flags(lend.way_out("mine")) and browser.process(f"{T}/asked")[0] != before, said, walls)
+
+    def way(name):
+        """What its gate says to a browser that wants to go there: 0 is yes."""
+        with socket.create_connection(lend.way_out("mine"), 5) as s:
+            s.sendall(b"\5\1\0"), s.recv(2), s.sendall(b"\5\1\0\3" + bytes([len(name)]) + name.encode() + b"\1\xbb")
+            return s.recv(10)[1]
+
+    ways = [way(x) for x in ("example.com", "www.example.org", "example.net", "x.some.co.in")]
+    check("  which close the sites whose passwords stay here", ways == [0, 2, 2, 2], ways)
+    again = browser.process(f"{T}/asked")[0]
+    lend.lend_browser("mine", "2d")
+    check("for longer: it runs on", browser.process(f"{T}/asked")[0] == again and lend.lent("mine")[0] > time.time() + 86400)
+    lend.Lender.names = lambda self: ["bank/example.com"]
+    lend.lend_browser("mine", "8h")
+    check("one more site to close: it starts anew", browser.process(f"{T}/asked")[0] is None and way("example.com") == 2)
+    said = knock()
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(f"{T}/mine.sock")
+    path = json.loads(said.split("\r\n\r\n")[1])["webSocketDebuggerUrl"].split("/", 3)[3]
+    s.sendall(f"GET /{path} HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: MDEyMzQ1Njc4OTAxMjM0NQ==\r\n\r\n".encode())
+    s.settimeout(25)
+    answer = s.makefile("rb")
+    up = b"101" in answer.readline() and [0 for line in iter(answer.readline, b"\r\n")]
+    with open(f"{T}/run/lent-mine", "w") as f:
+        json.dump([time.time(), []], f)
+    check("its time is over: whoever is connected is not any more", up and answer.read(10) == b"", up)
+    check("  nothing gets out of it", way("example.edu") == 2)
+    check("  the browser is closed", until(lambda: browser.process(f"{T}/asked")[0] is None))
+    check("  and not lent", "503" in knock())
+    subprocess.run(start_, shell=True, env=os.environ)
+    check("  it starts as before", browser.process(f"{T}/asked")[0] and browser.walls(f"{T}/asked") == [], open(f"{T}/asked.log").read(), browser.process(f"{T}/asked"), os.listdir(f"{T}/asked"))
+    lend.lend_browser("mine", "8h"), lend.lend_browser("mine", "off")
+    check("taken back", "503" in knock() and browser.process(f"{T}/asked")[0] is None and "no." in lend.how_it_is_lent("mine"))
 
 if PART == "leaks":
     COOKIE, came = "no-script-may-read-this", []

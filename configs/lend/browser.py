@@ -7,9 +7,14 @@ relay, which reads every command:
   - only what works on pages, and only on web pages: no cookies, no file:, none of Chrome's own pages,
     and no clipboard, since a chat here may have put something into it;
   - a file to upload is fetched from the other side, and a download of its tabs is sent there;
-  - the browser must have been started with flags(), which close this computer's own network to its pages.
+  - the browser must have been started with flags(). Its only way out is then gate.py, which closes this
+    computer's own network, and the sites that open this computer (GitHub deploys it, say): a password that
+    stays here is of no use if a browser that is signed in with it goes over. Closed is closed for the whole
+    browser, a chat's here too.
 """
-import base64, http.client, json, os, re, shutil, socket, struct, tempfile, threading, time
+import http.client, json, os, re, shutil, signal, socket, struct, tempfile, threading, time, urllib.parse
+
+import gate
 
 # Whatever begins so works on a page. Of the next, only what is named: they also have cookies, and every version of Chrome learns more.
 ON_A_PAGE = set("Accessibility CSS Console DOM DOMSnapshot DOMStorage Debugger Emulation Fetch IO Input Inspector Log Overlay Performance Runtime".split())
@@ -41,23 +46,15 @@ COOKIES = tuple(b'"Network.%s"' % x for x in (b"requestWillBeSentExtraInfo", b"r
 
 # -- what the browser must have been started with ---------------------------------------------------
 
-def flags(door=""):
-    """Names and numbers of this computer lead nowhere in that browser, except the private sites' door."""
-    closed = [("0.0.0.0", "255.0.0.0"), ("127.0.0.0", "255.0.0.0"), ("169.254.0.0", "255.255.0.0"), ("10.0.0.0", "255.0.0.0"),
-              ("172.16.0.0", "255.240.0.0"), ("192.168.0.0", "255.255.0.0"), ("100.64.0.0", "255.192.0.0")]
-    pac = ("function FindProxyForURL(url, host) { var ip = dnsResolve(host); if (!ip) return 'DIRECT';"
-           f" if (ip == '{door}' && /^(https|wss):[/][/][^/:]+(:443)?([/]|$)/.test(url)) return 'DIRECT';"
-           f" var closed = {json.dumps(closed)}; for (var i = 0; i < closed.length; i++)"
-           " if (isInNet(ip, closed[i][0], closed[i][1])) return 'PROXY 127.0.0.1:9'; return 'DIRECT'; }")
-    # (a PAC script is not asked about these: Chrome always goes to its own computer directly)
-    own = ", ".join(f"MAP {x} ~NOTFOUND" for x in ("localhost", "*.localhost", "127.*", "0.*", "169.254.*", "[*"))
-    return ["--host-resolver-rules=" + own,
-            "--webrtc-ip-handling-policy=disable_non_proxied_udp",  # (calls go the same way as pages, or not at all)
-            "--proxy-pac-url=data:application/x-ns-proxy-autoconfig;base64," + base64.b64encode(pac.encode()).decode()]
+def flags(at):
+    """Everything goes to the gate at that address, and names mean nothing to the browser itself."""
+    return [f"--proxy-server=socks5://{at[0]}:{at[1]}", "--proxy-bypass-list=<-loopback>",  # (or it would go to this computer straight away)
+            f"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {at[0]}",
+            "--webrtc-ip-handling-policy=disable_non_proxied_udp"]  # (calls go the same way as pages, or not at all)
 
 
-def running(profile, needed):
-    """The debug port of the Chrome that has this profile open, None if none has. It must have the flags."""
+def process(profile):
+    """The number and the command line of the Chrome that has this profile open."""
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             with open(f"/proc/{pid}/cmdline") as f:
@@ -65,11 +62,35 @@ def running(profile, needed):
         except OSError:
             continue
         if f"--user-data-dir={profile}" in line and not any(x.startswith("--type=") for x in line):
-            if missing := [x.split("=")[0] for x in needed if x not in line]:
-                raise PermissionError(f"home's browser runs without {' and '.join(missing)}. Close it at home once; it starts right by itself")
-            with open(f"{profile}/DevToolsActivePort") as f:
-                return int(f.readline())
-    return None
+            return int(pid), line
+    return None, []
+
+
+def running(profile, needed):
+    """Its debug port, None if there is none. It must have the flags."""
+    pid, line = process(profile)
+    if pid is None:
+        return None
+    if missing := [x.split("=")[0] for x in needed if x not in line]:
+        raise PermissionError(f"home's browser runs without {' and '.join(missing)}. Close it at home once; it starts right by itself")
+    with open(f"{profile}/DevToolsActivePort") as f:
+        return int(f.readline())
+
+
+def walls(profile):
+    """Which of flags() it runs with."""
+    ours = tuple(x.split("=")[0] + "=" for x in flags(("", 0)))
+    return [x for x in process(profile)[1] if x.startswith(ours)]
+
+
+def close(profile):
+    """Ends it, as the cross of its window does: it stays signed in. The next one may start at once."""
+    this, end = process(profile)[0], time.time() + 15
+    while this and process(profile)[0] == this:
+        if time.time() > end:
+            raise ConnectionError(f"the browser of {profile} does not end")
+        os.kill(this, signal.SIGTERM)
+        time.sleep(.5)
 
 
 # -- frames ----------------------------------------------------------------------------------------
@@ -118,6 +139,14 @@ def web(url):
     return url == "" or url.startswith(("about:blank", "about:srcdoc")) or url.split(":")[0].lower() in ("http", "https", "data", "blob")
 
 
+def of(url, sites):
+    """Is this an address of one of these sites? (A browser that is lent can't reach those anyway; this says so.)"""
+    try:
+        return gate.within(urllib.parse.urlsplit(url.removeprefix("blob:")).hostname or "", sites)
+    except ValueError:
+        return True
+
+
 def pastes(key):
     """Does this key bring in the clipboard? Its number is what counts, but nobody presses these for anything else."""
     names, held = {str(key.get(x)).lower() for x in ("key", "code", "windowsVirtualKeyCode")}, key.get("modifiers") or 0  # 2 and 4: Ctrl and Meta, 8: Shift
@@ -150,10 +179,11 @@ class Tabs(dict):
 
 class Borrowed:
     """One connection from the other side to a browser here. `tabs` are its tabs in it, `bring(there, here)` and
-    `send(here, there)` move a file, `log(words)` writes down what was refused."""
+    `send(here, there)` move a file, `log(words)` writes down what was refused, `closed` are the sites it can't have."""
 
-    def __init__(self, client, port, tabs, bring, send, log):
-        self.client, self.port, self.tabs, self.bring, self.send, self.log = client, port, tabs, bring, send, log
+    def __init__(self, client, port, tabs, bring, send, log, closed=()):
+        self.client, self.port, self.tabs, self.bring, self.send, self.log, self.closed = client, port, tabs, bring, send, log, closed
+        self.browser = None
         self.lock, self.asking = threading.Lock(), threading.Lock()
         self.sessions, self.frames = {}, set()  # session -> its target; the frames in their pages
         self.lists, self.opening, self.held = set(), set(), []  # questions for lists and for new tabs; what waits for the latter
@@ -174,7 +204,7 @@ class Borrowed:
         c.request("GET", path, headers={"Host": headers.get("host", "127.0.0.1")})
         body = c.getresponse().read()
         if path != "/json/version":
-            body = json.dumps([t for t in json.loads(body) if self.tabs.get(t["id"]) and web(t["url"])]).encode()
+            body = json.dumps([t for t in json.loads(body) if self.tabs.get(t["id"]) and self.shows(t["url"])]).encode()
         self.client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
 
     def relay(self, f, path, headers):
@@ -199,7 +229,7 @@ class Borrowed:
                 shutil.rmtree(self.folder, ignore_errors=True)
 
     def hang_up(self):
-        for s in (self.browser, self.client):
+        for s in filter(None, (self.browser, self.client)):
             try:
                 s.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -242,12 +272,19 @@ class Borrowed:
             return False
         if method in NOT or method not in ANYWHERE and not ("sessionId" in q and (method in NAMED or method.split(".")[0] in ON_A_PAGE)):
             raise PermissionError("not work on a page")
-        if "sessionId" in q and not self.tabs.get(self.sessions.get(q["sessionId"])) or "targetId" in params and not self.tabs.get(params["targetId"]):
-            raise PermissionError("not a web page you opened")
+        meant = [self.sessions.get(q["sessionId"])] if "sessionId" in q else []
+        meant += [params["targetId"]] if "targetId" in params else []
+        for tab in meant:
+            if tab not in self.tabs:
+                raise PermissionError("not a web page you opened")
+            if not self.tabs[tab] and method not in ("Page.navigate", "Target.closeTarget"):
+                raise PermissionError("what this tab shows stays at home. Go somewhere else with it, or close it")
         if (tab := self.sessions.get(q.get("sessionId"))) in self.tabs.used:
             self.tabs.used[tab] = time.time()
-        if not web(str(params.get("url", ""))) and method in ("Page.navigate", "Target.createTarget"):
+        if not web(url := str(params.get("url", ""))) and method in ("Page.navigate", "Target.createTarget"):
             raise PermissionError("only addresses on the web")
+        if of(url, self.closed):
+            raise PermissionError("that site stays at home")
         if method == "Fetch.enable" and any(p.get("requestStage") == "Response" for p in params.get("patterns") or []):
             raise PermissionError("answers carry cookies")
         if method == "Input.dispatchKeyEvent" and pastes(params):
@@ -302,13 +339,16 @@ class Borrowed:
             pass
         self.hang_up()
 
+    def shows(self, url):
+        return web(url) and not of(url, self.closed)
+
     def theirs(self, tab, session=None):
         """Is this one they opened, or something out of one of theirs? If so, does it show a web page?"""
         target = tab["targetId"]
         if target not in self.tabs and (tab.get("openerId") in self.tabs or session in self.sessions):
             self.tabs.opened(target, tab["type"])
         if target in self.tabs:
-            self.tabs[target] = web(tab["url"])
+            self.tabs[target] = self.shows(tab["url"])
         return self.tabs.get(target)
 
     def looks(self, m):
@@ -351,6 +391,9 @@ class Borrowed:
         elif method == "Page.frameAttached":
             self.frames.add(params["frameId"])
         elif method in ("Fetch.requestPaused", "Fetch.authRequired"):  # (the site gets them all the same)
+            if of(params["request"]["url"], self.closed):  # (or a page of their own could stand in for it)
+                self.ask({k: v for k, v in m.items() if k == "sessionId"} | {"id": OURS, "method": "Fetch.failRequest", "params": {"requestId": params["requestId"], "errorReason": "BlockedByClient"}})
+                return []
             sent = params["request"]["headers"]
             params["request"]["headers"] = {k: v for k, v in sent.items() if k.lower() != "cookie"}
         elif method == "Browser.downloadWillBegin":

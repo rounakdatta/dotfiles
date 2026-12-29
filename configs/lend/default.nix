@@ -2,14 +2,14 @@
 
 # Two computers, one of which is not trusted with everything: home keeps what is
 # private and lends it to the other one, over a connection only home opens.
-# lend.py says what and how. programs.lend is home's side, programs.borrow the
-# other one's.
+# lend.py says what and how, rule.md what agents at home are told. programs.lend
+# is home's side, programs.borrow the other one's.
 
 let
   cfg = config.programs.lend;
 
   lend = pkgs.runCommand "lend" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-    install -m 644 -Dt $out/lib/lend ${./.}/{lend,browser,disk,notes,spare}.py
+    install -m 644 -Dt $out/lib/lend ${./.}/{lend,browser,gate,disk,notes,spare}.py
     makeWrapper ${pkgs.python3}/bin/python3 $out/bin/lend --add-flags "-B $out/lib/lend/lend.py" \
       --prefix PATH : ${lib.makeBinPath [ config.programs.password-store.package pkgs.git pkgs.openssh ]}
     makeWrapper $out/bin/lend $out/bin/lent-chrome --add-flags chrome
@@ -41,8 +41,15 @@ in
           options = {
             profile = lib.mkOption { type = lib.types.str; description = "Its profile folder."; };
             start = lib.mkOption { type = lib.types.str; description = "A command that starts it, through lent-chrome."; };
+            asked = lib.mkEnableOption "lending it only for the time that `lend <its name> 8h` says";
           };
         });
+      };
+
+      closed = lib.mkOption {
+        default = [ ];
+        type = lib.types.listOf lib.types.str;
+        description = "Sites that open this computer, or could be used to: no browser that is lent reaches them, nor what is below them.";
       };
     };
 
@@ -52,7 +59,8 @@ in
   config = lib.mkMerge [
     (lib.mkIf cfg.enable {
       home.packages = [ lend ];
-      xdg.configFile."lend.json".text = builtins.toJSON { inherit (cfg) browsers disk; };
+      xdg.configFile."lend.json".text = builtins.toJSON { inherit (cfg) browsers closed disk; };
+      home.file.".claude/rules/lend.md".source = ./rule.md;
     })
 
     (lib.mkIf config.programs.borrow.enable {

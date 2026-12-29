@@ -4,6 +4,8 @@ This is Rounak's work computer: a machine of its own, for work only. Another one
 
 - **Passwords:** `pass show NAME` as always. Home answers one entry at a time and writes it down. Some it never lends, and an entry that exists is only changed there. If it refuses one, ask Rounak; don't look for a way round.
 - **Browsers that are signed in at home:** use the browser skill as always. What Rounak signs in to there works here. Uploads and downloads work too. Cookies, `file:` pages and local addresses don't: to look at something on this computer, start a browser of your own.
+  - The work one is always there. The personal one only for as long as Rounak says: if it isn't lent, tell them that you need it, and that `lend personal 8h`, in any chat at home, lends it for 8 hours.
+  - Sites that open home itself (GitHub, Tailscale, mail and such) never open in either, nor does an address with a port. It looks like `ERR_SOCKS_CONNECTION_FAILED`. For GitHub there is `gh`.
 - **A sign-in that ends on `http://127.0.0.1:…`** is waiting for a program here, and the browser is at home. Take that address from the tab and `curl` it here.
 - **Private sites and services** answer at their usual addresses.
 - **Notes** (`~/.claude/projects/*/memory`): those on work are the same on both within a minute, so write them as always. The personal ones come here too, but what you write in them doesn't go back.

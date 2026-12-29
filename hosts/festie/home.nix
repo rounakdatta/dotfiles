@@ -518,6 +518,29 @@ in
     lend = {
       enable = true;
       disk = "lend/disk";
+      # GitHub deploys this computer, Tailscale leads to it, and the rest has its
+      # secrets, its backups, its names or the mail that resets a password.
+      closed = [
+        "github.com"
+        "gitlab.com"
+        "bitbucket.org"
+        "tailscale.com"
+        "bitwarden.com"
+        "bitwarden.eu"
+        "cloudflare.com"
+        "backblaze.com"
+        "hetzner.com"
+        "hetzner.cloud"
+        "digitalocean.com"
+        "namecheap.com"
+        "nextdns.io"
+        "auth.taptappers.club"
+        "backup.taptappers.club"
+        "sigkill.taptappers.club"
+        "mailarchives.taptappers.club"
+        "home-assistant.taptappers.club"
+        "home-cam.taptappers.club"
+      ];
       browsers =
         let
           ab = "~/personal/agent-smith/lyric-automate-mic-doctor-refresh/scripts/ab tab list";
@@ -526,6 +549,7 @@ in
           personal = {
             profile = "~/.google-personal-profile";
             start = "AGENT_BROWSER_SESSION=google-personal MIC_AUTH_PROFILE=~/.google-personal-profile MIC_AUTH_STATE=~/.cache/google-personal-auth ${ab}";
+            asked = true;
           };
           work = {
             profile = "~/.mic-auth-profile";

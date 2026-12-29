@@ -6,12 +6,15 @@
   lend ssh [CMD…]   a shell or one command over there
   lend open         opens its disk, which is locked after every start; `run` does it by itself when it may (disk.py)
   lend spare        what is kept here of the work that exists only there; `lend spare restore DIR` brings it back (spare.py)
+  lend personal 8h  lends the browser of that name for so long (30m, 8h, 2d), or takes it back (off)
   lend chrome …     Chrome; with the profile of a browser below it starts so that it may be lent (`lent-chrome`)
 
 For as long as it stands, the other one has (borrow.py is its side):
   - passwords, one at a time and by name. Never those listed in the entry lend/never or lend's own, nor
     more than so many different ones an hour. What was asked is written down here.
-  - the browsers this computer is signed in with, to work in web pages (browser.py). Cookies stay here.
+  - the browsers this computer is signed in with, to work in web pages (browser.py). Cookies stay here, and
+    this computer's network and the sites that open it are closed in them (gate.py). One that is `asked` for
+    is lent only after `lend <its name> 8h`; then every site whose password never leaves here is closed too.
   - the private sites, whose address is that of LEND_DOOR, and the services in LEND_SERVICES.
 Nothing there can open anything here by itself: hanging up ends all of it. And nothing comes back from
 there but what was asked for, a copy of the work, and the notes on work: the others go there and never
@@ -22,10 +25,10 @@ the nightly backup takes along.
 """
 import collections, contextlib, fcntl, fnmatch, http.server, json, os, re, shlex, signal, socket, socketserver, subprocess, sys, tempfile, threading, time
 
-import browser, disk, notes, spare
+import browser, disk, gate, notes, spare
 
 HOME = os.path.expanduser("~")
-CONFIG = {"neverEntry": "lend/never", "disk": "", "anHour": 30, "every": 15, "browsers": {}, "bothWays": ["-work"]}
+CONFIG = {"neverEntry": "lend/never", "disk": "", "anHour": 30, "every": 15, "browsers": {}, "closed": [], "bothWays": ["-work"]}
 try:
     with open(f"{HOME}/.config/lend.json") as f:
         CONFIG |= json.load(f)
@@ -71,6 +74,19 @@ class Lender:
         low = name.lower()
         return any(fnmatch.fnmatchcase(low, p.lower()) or low.startswith(p.lower().rstrip("/*") + "/") for p in patterns)
 
+    def names(self):
+        return (os.path.relpath(os.path.join(d, f), self.top)[:-4] for d, _, fs in os.walk(self.top) for f in fs if f.endswith(".gpg"))
+
+    def sites(self):
+        """Where the passwords that stay here are for, by the names of their entries: of my own domain that site, else all of it."""
+        patterns, mine, out = self.never(), os.environ.get("LEND_DOOR", "-").partition(".")[2], set()
+        for name in (x.lower() for x in self.names() if self.kept(patterns, x)):
+            for site in re.findall(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", re.sub(r"[^/\s]+@[^/\s]+", "", name)):
+                parts = site.split(".")
+                country = len(parts[-1]) == 2 and parts[-2] in ("co", "com", "gov", "org", "net", "ac", "edu", "nic")  # (as in co.in)
+                out.add(site if mine and site.endswith(f".{mine}") else ".".join(parts[-3 if country else -2:]))
+        return out
+
     def entry(self, name):
         """The file of an entry that may be lent. Its real path decides, whatever way it was written."""
         path = os.path.realpath(f"{self.top}/{name}.gpg")
@@ -93,8 +109,7 @@ class Lender:
         what, name = ask["do"], str(ask.get("name", "")).strip("/")
         if what == "names":
             patterns = self.never()
-            found = (os.path.relpath(os.path.join(d, f), self.top)[:-4] for d, _, fs in os.walk(self.top) for f in fs if f.endswith(".gpg"))
-            return "\n".join(sorted(n for n in found if not self.kept(patterns, n))).encode()
+            return "\n".join(sorted(n for n in self.names() if not self.kept(patterns, n))).encode()
         if what not in ("show", "insert"):
             raise PermissionError("home does not know that question")
         path = self.entry(name)
@@ -150,33 +165,88 @@ def door():
     return socket.gethostbyname(os.environ["LEND_DOOR"]) if os.environ.get("LEND_DOOR") else ""
 
 
+def lent(which):
+    """Until when, and which sites are closed in it."""
+    if not CONFIG["browsers"][which].get("asked"):
+        return float("inf"), CONFIG["closed"]
+    try:
+        with open(f"{RUN}/lent-{which}") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return 0, []
+
+
+def way_out(which):
+    """The address of the gate of this browser (gate.py)."""
+    return "127.9.9.9", 9321 + sorted(CONFIG["browsers"]).index(which)
+
+
+def lend_browser(which, how_long):
+    """From now on, for so long. It starts anew if it runs without walls, or has a page of what is closed from now on."""
+    said = re.fullmatch(r"(\d+)([mhd])", how_long)
+    if not CONFIG["browsers"][which].get("asked") or not said and how_long != "off":
+        sys.exit(__doc__)
+    until = time.time() + int(said[1]) * {"m": 60, "h": 3600, "d": 86400}[said[2]] if said else 0
+    before, closed = lent(which)[1], sorted({*CONFIG["closed"], *Lender().sites()}) if until else []
+    os.makedirs(RUN, mode=0o700, exist_ok=True)
+    with open(f"{RUN}/lent-{which}.new", "w") as f:
+        json.dump([until, closed], f)
+    os.replace(f"{RUN}/lent-{which}.new", f"{RUN}/lent-{which}")
+    profile = os.path.expanduser(CONFIG["browsers"][which]["profile"])
+    if browser.walls(profile) != (browser.flags(way_out(which)) if until else []) or set(closed) - set(before):
+        browser.close(profile)
+    print(how_it_is_lent(which))
+
+
+def how_it_is_lent(which):
+    until = lent(which)[0]
+    return f"{which}: " + ("always" if until == float("inf") else f"until {time.strftime('%a %H:%M', time.localtime(until))}" if until > time.time() else f"no. `lend {which} 8h` lends it for 8 hours")
+
+
 def serve_browser(which, path, connection):
-    b, tabs, starting = CONFIG["browsers"][which], browser.Tabs(), threading.Lock()
-    profile = os.path.expanduser(b["profile"])
+    b, tabs, starting, here = CONFIG["browsers"][which], browser.Tabs(), threading.Lock(), set()
+    profile, flags = os.path.expanduser(b["profile"]), browser.flags(way_out(which))
+
+    def closed():
+        until, sites = lent(which)
+        if time.time() > until:
+            raise PermissionError(f"home lends this browser only when Rounak says so there, in any chat: `lend {which} 8h`")
+        return sites
 
     class Relay(socketserver.BaseRequestHandler):
         def handle(self):
+            one = None
             try:
                 with starting:
-                    port = browser.running(profile, browser.flags(door()))
+                    sites = closed()
+                    port = browser.running(profile, flags)
                     if port is None:
                         log("starting the browser", which)
                         subprocess.run(b["start"], shell=True, capture_output=True, timeout=90)
-                        port = browser.running(profile, browser.flags(door()))
+                        port = browser.running(profile, flags)
                 if port is None:
                     raise ConnectionError("it does not start")
-                browser.Borrowed(self.request, port, tabs, connection.bring, connection.send, lambda x: log(f"browser {which}:", x)).serve()
+                one = browser.Borrowed(self.request, port, tabs, connection.bring, connection.send, lambda x: log(f"browser {which}:", x), sites)
+                here.add(one)
+                one.serve()
             except (OSError, ValueError, subprocess.SubprocessError) as e:
                 log(f"browser {which}:", e)
-                try:
+                with contextlib.suppress(OSError):
+                    self.request.settimeout(5)
+                    self.request.recv(65536)  # (left unread, it would cut the answer off)
                     self.request.sendall(f"HTTP/1.1 503 Not lent\r\nConnection: close\r\n\r\n{e}\n".encode())
-                except OSError:
-                    pass
+            finally:
+                here.discard(one)
 
     def tidy():
         while True:
-            time.sleep(60)
+            time.sleep(10)
             try:
+                if time.time() > lent(which)[0]:
+                    [one.hang_up() for one in list(here)]
+                    if browser.walls(profile):
+                        log("no longer lent:", which)
+                        browser.close(profile)
                 if tabs.used and (port := browser.running(profile, [])):
                     tabs.tidy(port)
                 elif tabs.used:
@@ -184,6 +254,7 @@ def serve_browser(which, path, connection):
             except OSError as e:
                 log(f"browser {which}:", e)
 
+    gate.Gate(way_out(which), door, closed)
     listen(path, Relay)
     threading.Thread(target=tidy, daemon=True).start()
 
@@ -495,6 +566,7 @@ def status():
         print("THIS disk is nearly full, so nothing comes over from there")
     if s.get("disk"):
         print("its disk:", s["disk"])
+    print("browsers lent:", *map(how_it_is_lent, sorted(CONFIG["browsers"])), sep="\n  ")
     if s.get("same"):
         print("notes the same on both sides:", ago(s["same"]))
     if s.get("spare"):
@@ -513,9 +585,16 @@ if __name__ == "__main__":
         run()
     elif what == "status":
         status()
-    elif what == "chrome":  # (any other profile starts as always)
-        lent = {f"--user-data-dir={os.path.expanduser(b['profile'])}" for b in CONFIG["browsers"].values()}
-        os.execvp("google-chrome-stable", ["google-chrome-stable", *(browser.flags(door()) if TO and lent & set(sys.argv) else []), *sys.argv[2:]])
+    elif what == "chrome":  # (any other profile starts as always, and so does this one if there is no gate: it is not lent then)
+        for which, b in CONFIG["browsers"].items() if TO else ():
+            if f"--user-data-dir={os.path.expanduser(b['profile'])}" in sys.argv and lent(which)[0] > time.time() and gate.up(way_out(which)):
+                sys.argv[2:2] = browser.flags(way_out(which))
+        os.execvp("google-chrome-stable", ["google-chrome-stable", *sys.argv[2:]])
+    elif what in CONFIG["browsers"] and len(sys.argv) == 3:
+        try:
+            lend_browser(what, sys.argv[2])
+        except PermissionError as e:
+            sys.exit(str(e))
     elif what == "open":
         os.makedirs(RUN, mode=0o700, exist_ok=True)
         print(tend(lambda: the_disk().open("--it-was-me" in sys.argv)))
