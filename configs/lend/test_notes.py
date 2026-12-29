@@ -9,6 +9,7 @@ import notes
 SECONDS, SEED = (int(x) for x in (sys.argv[1:] + ["8", "1"][len(sys.argv) - 1:])[:2])
 T = tempfile.mkdtemp()
 home, away = notes.Notes(f"{T}/home/live", f"{T}/home/kept"), notes.Notes(f"{T}/away/live", f"{T}/away/kept")
+home.ready(), away.ready()
 word = re.compile(r"[a-z]+\d+\.")
 n, lock = collections.Counter(), threading.Lock()
 
@@ -172,5 +173,131 @@ shutil.rmtree(f"{T}/away")
 away = notes.Notes(f"{T}/away/live", f"{T}/away/kept")
 sync(), sync()
 assert everything(away) == everything(home) and len(everything(home)) > 100
+assert not home.wrong + away.wrong, home.wrong + away.wrong
+
+
+# -- what must not stop the rest, nor lose anything ---------------------------------------------------
+
+def write(side, name, content, how="w"):
+    with open(f"{side.live}/{name}", how, **({} if "b" in how else notes.BYTES)) as f:
+        f.write(content)
+
+
+def read(side, name):
+    return notes.text(f"{side.live}/{name}")
+
+
+def check(what, right, *saw):
+    print("ok  " if right else "BAD ", what)
+    assert right, saw
+
+
+def settled():
+    """Both have all of it. (A note that was just written waits for a moment.)"""
+    for _ in range(4):
+        time.sleep(.02), sync()
+
+
+# A project is deleted with its notes, on either side: they come back, and nothing goes on the other one.
+for side, other in ((home, away), (away, home)):
+    before = everything(other)
+    shutil.rmtree(side.live)
+    settled()
+    check("a folder that was deleted comes back", everything(side) == everything(other) == before and not side.wrong, side.wrong)
+    side_again = notes.Notes(side.live, side.kept)
+    shutil.rmtree(side.live)
+    side_again.take()
+    check("and so after a restart", everything(side_again) == before)
+
+# The same note goes on both sides within one round, at either moment.
+write(home, "twice.md", "x\n"), write(home, "twice2.md", "x\n"), settled()
+os.remove(f"{away.live}/twice.md"), away.take(), os.remove(f"{home.live}/twice.md")
+settled()
+write(home, "third.md", "y\n")
+away.take(), os.remove(f"{away.live}/twice2.md"), os.remove(f"{home.live}/twice2.md")
+settled()
+check("deleted on both sides at once", not home.wrong + away.wrong and "twice.md" not in {**home.seen, **away.seen} and read(away, "third.md") == "y\n"
+      and read(away, "twice2.md") is None, home.wrong, away.wrong)
+
+# A zero byte: both sides' lines stay.
+write(home, "zero.md", "one\0\ntwo\n"), settled()
+write(away, "zero.md", "there\n", "a"), away.take()
+write(home, "zero.md", "here\n", "a")
+settled()
+check("lines beside a zero byte", {"one", "two", "there", "here"} <= set((read(home, "zero.md") or "").replace("\0", "").split()) and read(away, "zero.md") == read(home, "zero.md"), read(home, "zero.md"))
+check("a merge that fails keeps both", set(notes.union("a\n", "a\nb\0\n", "a\nc\n").replace("\0", "").split()) == {"a", "b", "c"})
+
+# What is no UTF-8 comes over as it is.
+write(home, "latin.md", b"caf\xe9\n", "wb"), os.utime(f"{home.live}/latin.md", (1, 1)), settled()
+with open(f"{away.live}/latin.md", "rb") as f:
+    check("not UTF-8", f.read() == b"caf\xe9\n" and not home.wrong + away.wrong, home.wrong, away.wrong)
+
+# One that can't be read is left out and named, and what comes after it goes on.
+for name in ("odd-link", "odd-folder", "odd-pipe", "odd-large", "odd-locked"):
+    write(home, f"{name}.md", "fine so far\n")
+settled()
+for name in ("odd-link", "odd-folder", "odd-pipe", "odd-large"):
+    os.remove(f"{home.live}/{name}.md")
+os.symlink(f"{T}/private", f"{home.live}/odd-link.md"), os.mkdir(f"{home.live}/odd-folder.md"), os.mkfifo(f"{home.live}/odd-pipe.md")
+write(home, "odd-large.md", "x" * (notes.LARGEST + 1))
+write(home, "odd-locked.md", "changed\n"), os.chmod(f"{home.live}/odd-locked.md", 0)
+write(home, "z-after.md", "it goes on\n")
+settled()
+check("the notes after an odd one", read(away, "z-after.md") == "it goes on\n")
+check("and each odd one is named", all(any(x.startswith(f"odd-{k}.md: ") for x in home.wrong) for k in ("link", "folder", "pipe", "large", *(["locked"] if os.getuid() else []))), home.wrong)
+check("and stays as it was there", all(read(away, f"odd-{k}.md") == "fine so far\n" for k in ("link", "folder", "pipe", "large", "locked")))
+os.rmdir(f"{home.live}/odd-folder.md"), [os.remove(f"{home.live}/odd-{k}.md") for k in ("link", "pipe", "large", "locked")]
+settled()
+check("until it is in order again", not home.wrong and not any(x.startswith("odd-") for x in everything(away)), home.wrong, everything(away).keys())
+
+# A git that was killed leaves its lock: it is said, nothing is lost, and it heals.
+for side, lock in ((home, "index.lock"), (away, "index.lock"), (home, "refs/heads/main.lock"), (away, "HEAD.lock")):
+    path, name = f"{side.copy}/.git/{lock}", f"locked{n['locks']}.md"
+    n["locks"] += 1
+    open(path, "w").close()
+    write(side, name, "written meanwhile\n")
+    time.sleep(.02), side.take()
+    check(f"a leftover {lock} is said", side.wrong, side.wrong)
+    os.utime(path, (time.time() - 90,) * 2)
+    settled()
+    check("and gone a minute later", not side.wrong and read(home, name) == read(away, name) == "written meanwhile\n", side.wrong)
+
+# A merge that was left in the middle.
+write(home, "middle.md", "a\n"), settled()
+write(home, "middle.md", "home\n", "a"), write(away, "middle.md", "away\n", "a"), time.sleep(.02), home.take(), away.take()
+git(home, "fetch", "-q", away.copy, "+main:refs/remotes/away")
+notes.git(home.copy, "merge", "--no-commit", "--no-ff", "refs/remotes/away")
+assert os.path.exists(f"{home.copy}/.git/MERGE_HEAD")
+home = notes.Notes(home.live, home.kept)
+settled()
+check("a merge that was left in the middle", not home.wrong and set(read(home, "middle.md").split()) == {"a", "home", "away"} and everything(home) == everything(away), home.wrong)
+
+# What can't be merged is said, and tried again.
+home.merge("refs/remotes/nowhere")
+check("a merge that can't be", any(x.startswith("git merge:") for x in home.wrong), home.wrong)
+
+# The other side's helper says what is wrong, and one at a time.
+env = os.environ | {"HOME": f"{T}/there", "LEND_KEPT": f"{T}/there/kept"}
+name = f"{T}/there".replace("/", "-") + "-work"
+folder = f"{T}/there/.claude/projects/{name}/memory"
+os.makedirs(folder), os.makedirs(f"{folder}/odd\nname.md"), os.makedirs(f"{T}/there/kept/notes/{name}/seen")
+with open(f"{T}/there/kept/notes/{name}/seen/odd\nname.md", "w") as f:
+    f.write("was a note\n")
+with open(f"{folder}/fine.md", "w") as f:
+    f.write("fine\n")
+os.utime(f"{folder}/fine.md", (1, 1))
+helper = lambda: subprocess.Popen([sys.executable, "-B", "notes.py"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+first = helper()
+print("take", file=first.stdin, flush=True)
+said = [first.stdout.readline() for _ in range(3)]
+check("the helper names what is wrong in one line", re.fullmatch(rf"{re.escape(name)} [0-9a-f]{{40}}\n", said[0]) and said[1].startswith(f"! {name}: odd?name.md: ") and said[2] == ".\n", said)
+second = helper()
+print("take", file=second.stdin, flush=True)
+time.sleep(.5)
+import select
+check("a second one waits", not select.select([second.stdout], [], [], 0)[0])
+first.stdin.close()
+check("until the first is gone", second.stdout.readline().startswith(name))
+second.stdin.close(), first.wait(9), second.wait(9)
 shutil.rmtree(T)
 print("ok")

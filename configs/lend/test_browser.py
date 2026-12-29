@@ -3,13 +3,13 @@ import atexit, base64, hashlib, http.server, json, os, re, shutil, signal, socke
 
 import browser, gate
 
-PARTS = ("tabs", "walls", "closed", "leaks", "tool", "asked")
+PARTS = ("tabs", "walls", "closed", "leaks", "files", "tool", "asked")
 if len(sys.argv) < 2:
     runs = [subprocess.Popen([sys.executable, "-B", __file__, part], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for part in PARTS]
     [print(f"== {part}", r.communicate()[0], sep="\n") for part, r in zip(PARTS, runs)]
     sys.exit(any(r.returncode for r in runs))
 PART = sys.argv[1]
-T = tempfile.mkdtemp()
+T = tempfile.tempdir = tempfile.mkdtemp()
 os.makedirs(f"{T}/there")  # what the other computer has
 ENV = {**os.environ, "HOME": f"{T}/home", "XDG_RUNTIME_DIR": T}
 os.makedirs(ENV["HOME"])
@@ -70,10 +70,21 @@ def there(path):
     return f"{T}/there/{os.path.basename(path)}"
 
 
+def send(here, to, free=False):
+    """As lend.py does it: what nobody asked for gets a name of its own."""
+    time.sleep(SLOW[0])
+    if free:
+        return shutil.copy(here, browser.free(f"{T}/there", os.path.basename(to)))
+    return shutil.copy(here, there(to)) and to
+
+
+SLOW = [0]  # seconds that a file takes to get there
+
+
 def lend_out(port):
     class Relay(socketserver.BaseRequestHandler):
         def handle(self):
-            browser.Borrowed(self.request, port, theirs, lambda a, b: shutil.copy(there(a), b), lambda a, b: shutil.copy(a, there(b)), refused.append, CLOSED).serve()
+            browser.Borrowed(self.request, port, theirs, lambda a, b: shutil.copy(there(a), b), send, refused.append, CLOSED).serve()
 
     relay = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Relay)
     relay.daemon_threads = True
@@ -97,15 +108,21 @@ class Cdp:
             pass
         self.incoming = browser.messages(self.f)
 
-    def __call__(self, method, session=None, **params):
-        self.n += 1
-        self.s.sendall(browser.frame(1, json.dumps({"id": self.n, "method": method, "params": params} | ({"sessionId": session} if session else {})).encode(), True))
+    def write(self, **question):
+        self.s.sendall(browser.frame(1, json.dumps(question).encode(), True))
+
+    def answer(self, number):
         for _, data in self.incoming:
             self.all += data
             m = json.loads(data)
-            if m.get("id") == self.n:
+            if m.get("id") == number:
                 return m.get("result", m.get("error"))
             self.events.append(m)
+
+    def __call__(self, method, session=None, **params):
+        self.n += 1
+        self.write(id=self.n, method=method, params=params, **({"sessionId": session} if session else {}))
+        return self.answer(self.n)
 
     def tab(self, url):
         got = self("Target.createTarget", url=url)
@@ -175,6 +192,25 @@ if PART == "tabs":
         session = straight("Target.attachToTarget", targetId=own[0], flatten=True)["sessionId"]
         check("and they are not held up", "Example Domain" in straight.page(session, "https:"))
         [straight("Target.closeTarget", targetId=x) for x in own if not flat]
+    # Asked of a tab, the browser would tell of everybody's as if they were that tab's.
+    tab, inside = lent.tab("about:blank")
+    said = lent("Target.setDiscoverTargets", inside, discover=True)
+    check("nor when it asks a tab of its own", "does not lend" in str(said) and listed(lent) == {tab} and "does not lend" in str(lent("Target.attachToTarget", targetId=mine)), said, listed(lent))
+    said = []
+    for first in ({"method": "Target.attachToTarget"}, {"method": "Browser.getVersion"}, {"method": "Target.getTargets"}):  # the same number twice
+        for _ in range(20):
+            lent.n += 1
+            lent.s.sendall(b"".join(browser.frame(1, json.dumps({"id": lent.n} | q).encode(), True) for q in (first, {"method": "Target.getTargets"})))
+            said += [lent.answer(lent.n), lent.answer(lent.n)]
+    check("nor by a number that already waits for its answer", mine not in str(said) and "file:" not in str(said) and "no such number" in str(said), said)
+    for broken in ({"params": []}, {"params": {"targetId": []}}, {"method": None}, {"method": "DOM.setFileInputFiles", "params": {"files": 1}, "sessionId": inside}, {"sessionId": {}}, {"params": 7}):
+        lent.n += 1
+        lent.write(**{"id": lent.n, "method": "Target.closeTarget"} | broken)
+        check(f"what makes no sense ({json.dumps(broken)[:40]}) gets an answer", re.search("home did not understand|does not lend|Invalid parameters", str(said := lent.answer(lent.n))), said)
+    check("  and the rest goes on", lent.js(inside, "6 * 7") == 42)
+    lent("Target.closeTarget", targetId=tab), lent.events.clear()
+    lent("Target.setDiscoverTargets", discover=True)  # (says once more what there is)
+    check("what there is, is said again when it asks again", listed(lent) == set() and not [e for e in lent.events if mine in json.dumps(e)])
     lent("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=False, flatten=True)
     # Both sides open tabs at the same moment: each gets its own.
     busy = threading.Thread(target=lambda: own.extend(straight("Target.createTarget", url="about:blank")["targetId"] for _ in range(12)))
@@ -185,17 +221,26 @@ if PART == "tabs":
     check("tabs of both sides at once: it hears of its own, and of all of them", heard == set(got) and listed(lent) == set(got), len(heard), len(set(got) & heard), len(heard & set(own)))
     again = Cdp(LENT)
     check("it finds its tabs again on a new connection", listed(again) == set(got))
+    kept = browser.Tabs(f"{T}/tabs")
+    [kept.opened(x) for x in got], kept.opened("a worker", "worker"), kept.gone(got[11])
+    kept = browser.Tabs(f"{T}/tabs")
+    check("and after home's side starts again", set(kept.used) == set(got[:11]) == kept, kept)
+    kept.opened("one that Chrome lost"), kept.tidy(PORT)
+    check("  without those that are gone", set(kept.used) == set(got[:11]) and set(browser.Tabs(f"{T}/tabs")) == set(got[:11]), kept)
     first = again("Target.attachToTarget", targetId=got[0], flatten=True)["sessionId"]
     again("Page.navigate", first, url="https://example.com/"), again.page(first, "https:")
     lent("Target.setAutoAttach", autoAttach=False, waitForDebuggerOnStart=False, flatten=True)  # (with it, Chrome doesn't answer a script that opens a tab)
     check("what its pages open is its own", len(popups(again, first)) == 3)
     opened = popups(straight, session)
     check("what others open is not", len(opened) == 3 and not opened & listed(lent) and len(listed(lent)) == 15)
+    again("Target.setDiscoverTargets", discover=True)
     for target in listed(lent) - {got[0]}:
         lent("Target.closeTarget", targetId=target)
     [straight("Target.closeTarget", targetId=x) for x in {*own[1:], *opened}]
     until(lambda: len(listed(lent)) == 1, 5)
     check("closed", listed(lent) == {got[0]} and set(theirs.used) == {got[0]}, theirs.used)
+    until(lambda: [again("Browser.getVersion"), str(again.events).count("targetDestroyed") >= 14][1], 5)
+    check("  and every connection hears so", {e["params"]["targetId"] for e in again.events if e["method"] == "Target.targetDestroyed"} >= {*got[1:]}, again.events)
     browser.AT_ONCE = 3
     more = [lent("Target.createTarget", url="about:blank") for _ in range(3)]
     check("so many tabs at once, not more", ["targetId" in x for x in more] == [True, True, False] and "Close some" in str(more[2]), more)
@@ -244,6 +289,8 @@ if PART == "walls":
     for method, params in {"Fetch.enable": {}, "Runtime.evaluate": {"expression": "1"}, "Security.setIgnoreCertificateErrors": {"ignore": True}, "IO.read": {"handle": "0"}}.items():
         check(f"{method} for the whole browser", "does not lend" in str(lent(method, **params)))
     check("answers on their way in", "does not lend" in str(lent("Fetch.enable", session, patterns=[{"requestStage": "Response"}])))
+    said = [lent(f"Fetch.{x}", session, requestId=f"interception-job-{i}.0", responseCode=200, errorReason="Failed") for x in ("fulfillRequest", "continueRequest", "failRequest", "getResponseBody") for i in range(3)]
+    check("a request that it was not told of", all("does not lend" in str(x) for x in said), said)
 
 
     def dropped(c, session, path):
@@ -271,6 +318,10 @@ if PART == "walls":
         c("Runtime.evaluate", session, expression="document.title = ''; fetch('/lead').then(r => r.text(), e => 'failed ' + e).then(x => document.title = x.slice(0, 200) || 'empty')")
         led = until(lambda: next((e for e in c.events if e.get("method") == "Fetch.requestPaused" and e.get("sessionId") == session) , None) or c("Browser.getVersion") and None, 5)
         c.events.clear()
+        if c is lent:
+            wait = {"requestId": led["params"]["requestId"]}
+            both = [c("Fetch.continueRequest", session, **wait, interceptResponse=True), c("Fetch.continueRequest", session, **wait, headers=[{"name": "Host", "value": "example.org"}])]
+            check("  a request it was told of: its answer stays here; after a mistake it still waits", "does not lend" in str(both[0]) and "nsafe" in str(both[1]), both)
         said = led and c("Fetch.continueRequest", session, requestId=led["params"]["requestId"], url=to)
         until(lambda: c.js(session, "document.title"), 5)
         c("Fetch.disable", session)
@@ -311,7 +362,6 @@ if PART == "closed":
     said = [[c.page(c("Target.attachToTarget", targetId=x["targetId"], flatten=True)["sessionId"], "https:") for x in c("Target.getTargets")["targetInfos"] if x["type"] == "iframe"]
             for c in (straight, plain)]
     check("a page that has it inside (a plain browser shows it)", [len(x) for x in said] == [1, 1] and said[0][0].startswith("chrome-error:") and "Example Domain" in said[1][0], *said)
-    lent("Target.setDiscoverTargets", discover=True)
     for address in ("https://example.org/", "https://example.org./", "https://accounts.google.com/"):
         for c, s in (lent, t), (plain, p):
             c("Page.navigate", s, url="https://example.com/")
@@ -335,6 +385,33 @@ if PART == "closed":
     check("  it can be closed", got.get("success"), got)
     s = lent.tab("https://www.google.com/robots.txt")[1]
     check("what other sites need of a closed one", "User-agent" in lent.page(s, "https:"))
+
+    # Should such a page show after all (this browser has no gate), then nothing of it goes over, whatever was set up before.
+    lent, plain = Cdp(lend_out(PLAIN)), Cdp(PLAIN)
+    heard = []
+    for c in (lent, plain):
+        t = c.tab("https://example.com/")[1]
+        c.page(t, "https:"), c("Page.enable", t), c("Runtime.enable", t), c("Network.enable", t), c("DOM.enable", t), c("DOM.getDocument", t)
+        c("Runtime.addBinding", t, name="tell")
+        c("Page.addScriptToEvaluateOnNewDocument", t, source="const say = () => { console.log(document.URL + document.body?.innerText); tell('it says ' + document.body?.innerText) }; addEventListener('load', say); setInterval(say, 50)")
+        c("Page.startScreencast", t, format="jpeg", everyNthFrame=1)
+        c.events.clear()
+        c("Runtime.evaluate", t, expression="setTimeout(() => { location = 'https://example.org/' })")
+        until(lambda: [c("Browser.getVersion"), "example.org" in str([x["url"] for x in plain("Target.getTargets")["targetInfos"]])][1], 6)
+        end = time.time() + 2
+        while time.time() < end:
+            c("Browser.getVersion"), time.sleep(.1)
+        heard.append([e["method"] for e in c.events if e.get("sessionId") == t and "Extra" not in e["method"]])
+        said = [c("Runtime.evaluate", t, expression="document.body.innerText"), c("Page.captureScreenshot", t)]
+        check("a closed page that shows after all " + ("stays here" if c is lent else "(a chat here sees it)"), all("stays at home" in str(x) for x in said) == (c is lent), str(said)[:300])
+        words = [e for e in c.events if "it says" in str(e) and "documentation" in str(e)]
+        check("  and what was left in it says nothing" if c is lent else "  (and hears of it)", bool(words) == (c is plain), words[:2])
+        c("Page.navigate", t, url="https://example.com/#back")
+        check("  the tab can go on", "Example Domain" in c.page(t, "https://example.com"))
+        said = [e["method"] for e in c.events if e.get("sessionId") == t]
+        check("  and is heard again", {"Runtime.consoleAPICalled", "Page.loadEventFired", "Runtime.executionContextCreated"} <= set(said), said[-20:])
+    late = [x for x in heard[0] if x not in browser.MOVES]
+    print("     from the closed page:", {x: heard[0].count(x) for x in heard[0]}, "a plain browser:", {x: heard[1].count(x) for x in heard[1]})
 
 if PART == "asked":
     os.environ |= ENV | {"LEND_TO": "nobody@nowhere:1", "LEND_RUN": f"{T}/run", "LEND_KEPT": f"{T}/kept", "LEND_DOOR": ""}
@@ -361,9 +438,13 @@ if PART == "asked":
     subprocess.run(start_, shell=True, env=os.environ)
     before = browser.process(f"{T}/asked")[0]
     check("a chat here has it without walls", before and browser.walls(f"{T}/asked") == [])
+    kept = [f"{T}/asked/Default/{x}/planted" for x in ("Service Worker", "Cache", "Code Cache", "Local Storage")]
+    [os.makedirs(x) for x in kept]
     lend.lend_browser("mine", "8h")
     said, walls = knock(), browser.walls(f"{T}/asked")
     check("lent: it starts anew, with the walls", "webSocketDebuggerUrl" in said and walls == browser.flags(lend.way_out("mine")) and browser.process(f"{T}/asked")[0] != before, said, walls)
+
+    check("  and without what a closed site may have left there, but still signed in", [os.path.exists(x) for x in kept] == [False, False, False, True], [os.path.exists(x) for x in kept])
 
     def way(name):
         """What its gate says to a browser that wants to go there: 0 is yes."""
@@ -375,7 +456,9 @@ if PART == "asked":
     check("  which close the sites whose passwords stay here", ways == [0, 2, 2, 2], ways)
     again = browser.process(f"{T}/asked")[0]
     lend.lend_browser("mine", "2d")
-    check("for longer: it runs on", browser.process(f"{T}/asked")[0] == again and lend.lent("mine")[0] > time.time() + 86400)
+    check("for longer: it runs on", knock() and browser.process(f"{T}/asked")[0] == again and lend.lent("mine")[0] > time.time() + 86400)
+    lend.CONFIG["closed"].append("example.edu")
+    check("one more site in the configuration: it starts anew for whoever comes next", "webSocketDebuggerUrl" in knock() and browser.process(f"{T}/asked")[0] not in (again, None) and way("example.edu") == 2)
     lend.Lender.names = lambda self: ["bank/example.com"]
     lend.lend_browser("mine", "8h")
     check("one more site to close: it starts anew", browser.process(f"{T}/asked")[0] is None and way("example.com") == 2)
@@ -390,13 +473,17 @@ if PART == "asked":
     with open(f"{T}/run/lent-mine", "w") as f:
         json.dump([time.time(), []], f)
     check("its time is over: whoever is connected is not any more", up and answer.read(10) == b"", up)
-    check("  nothing gets out of it", way("example.edu") == 2)
+    check("  nothing gets out of it", way("example.com") == way("www.example.com") == 2)
     check("  the browser is closed", until(lambda: browser.process(f"{T}/asked")[0] is None))
     check("  and not lent", "503" in knock())
     subprocess.run(start_, shell=True, env=os.environ)
     check("  it starts as before", browser.process(f"{T}/asked")[0] and browser.walls(f"{T}/asked") == [], open(f"{T}/asked.log").read(), browser.process(f"{T}/asked"), os.listdir(f"{T}/asked"))
     lend.lend_browser("mine", "8h"), lend.lend_browser("mine", "off")
     check("taken back", "503" in knock() and browser.process(f"{T}/asked")[0] is None and "no." in lend.how_it_is_lent("mine"))
+    lend.lend_browser("mine", "8h")
+    lend.CONFIG["browsers"]["mine"]["start"] = start_.replace(f"{sys.executable} -B {os.path.abspath('lend.py')} chrome", shutil.which("google-chrome-stable") or "google-chrome")
+    said = knock()
+    check("what starts it without walls: it is not lent, and that is said", "503" in said and "may be lent" in said and browser.walls(f"{T}/asked") == [], said)
 
 if PART == "leaks":
     COOKIE, came = "no-script-may-read-this", []
@@ -453,11 +540,15 @@ if PART == "leaks":
     t = lent_plain.tab("data:text/html,<textarea id=a></textarea>")[1]
     lent_plain.page(t, "data:")
     for key in ({"commands": ["paste"]}, {"commands": ["PasteAndMatchStyle"]}, {"key": "v", "modifiers": 2, "windowsVirtualKeyCode": 86}, {"windowsVirtualKeyCode": 86, "modifiers": 10},
-                {"key": "Insert", "modifiers": 8, "windowsVirtualKeyCode": 45}):
+                {"key": "Insert", "modifiers": 8, "windowsVirtualKeyCode": 45}, {"windowsVirtualKeyCode": 86.0, "modifiers": 2.0}, {"windowsVirtualKeyCode": 45.0, "modifiers": 8}, {"key": "Paste"}):
         said = [(c.js(s, "a.value = '', a.focus()"), c("Input.dispatchKeyEvent", s, type="rawKeyDown", **key), c.js(s, "a.value"))[2] for c, s in ((lent_plain, t), (plain, h))]
         check(f"what was copied here is not pasted there: {key}", said == ["", "copied-here"], *said)
     lent_plain("Input.dispatchKeyEvent", t, type="keyDown", key="v", text="v", windowsVirtualKeyCode=86)
     check("(typing goes on)", lent_plain.js(t, "a.value") == "v")
+    said = [lent_plain("Input.dispatchKeyEvent", t, type="rawKeyDown", windowsVirtualKeyCode=86 | 2 << 16)]  # (Chrome keeps what is held there)
+    said += [lent_plain(f"Input.{how}", t, type="mousePressed", x=5, y=5, timestamp=1, **which) for how in ("dispatchMouseEvent", "emulateTouchFromMouseEvent") for which in ({"button": "middle"}, {"button": "left", "buttons": 5}, {"button": "left", "buttons": 4.0})]
+    check("nor by a number that means more than a key, nor with the middle button", all("does not lend" in str(x) for x in said), said)
+    check("(clicking goes on)", lent_plain("Input.dispatchMouseEvent", t, type="mousePressed", x=5, y=5, button="left", buttons=1, clickCount=1) == {})
 
     pages, me = [(c, c.tab("https://example.com/")[1]) for c in (lent, plain)], socket.gethostbyname(socket.gethostname())
     [c.page(s, "https:") for c, s in pages]
@@ -469,6 +560,96 @@ if PART == "leaks":
     until(lambda: all(ports[1] in came for *_, ports in calls), 8), time.sleep(1)
     for host, how, ports in calls:
         check(f"a call to this computer's own network, {how} to {host}: closed here, open in a plain browser", [p in came for p in ports] == [False, True], ports, came)
+
+if PART == "files":
+    class Files(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            page = self.path == "/"
+            body = b"<a id=a href=/a>a</a> <a id=new target=_blank href=/new>b</a> <iframe name=f></iframe> <a id=inside target=f href=/inside>c</a> <a id=large href=/large>d</a>" if page else self.path.encode() * (1 << 18 if "large" in self.path else 1)
+            self.send_response(200)
+            self.send_header("Content-Type" if page else "Content-Disposition", "text/html" if page else "attachment; filename=report.csv")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        log_message = lambda *a: None
+
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Files)  # (on this computer, so the browser is the one without the flags)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    page, at = f"http://127.0.0.1:{site.server_address[1]}/", lend_out(PLAIN)
+    os.makedirs(browser.SAVED)
+    with open(f"{browser.SAVED}/report.csv", "w") as f:
+        f.write("mine")
+
+    def here():
+        return {x: open(f"{browser.SAVED}/{x}").read(20) for x in sorted(os.listdir(browser.SAVED)) if not x.startswith("downloads.html")}
+
+    def over():
+        return {x: open(f"{T}/there/{x}").read(20) for x in sorted(os.listdir(f"{T}/there"))}
+
+    def opens(c):
+        s = c.tab(page)[1]
+        c.page(s, "http:"), c("Page.enable", s)
+        return s
+
+    def click(c, s, what):
+        c.events.clear()
+        c("Runtime.evaluate", s, expression=f"document.getElementById('{what}').click()", userGesture=True)
+
+    def hears(c, seconds=6, domain="Browser"):
+        """How the file that they wait for ends."""
+        return until(lambda: [c("Browser.getVersion"), next((e for e in c.events if e["method"] == f"{domain}.downloadProgress" and e["params"]["state"] != "inProgress"), None)][1], seconds) or c.events
+
+    def quiet(*cs):
+        [c("Browser.getVersion") for c in cs]
+        return not [e for c in cs for e in c.events if e["method"].startswith("Browser.download")]
+
+    one, two, mine_ = Cdp(at), Cdp(at), Cdp(PLAIN)
+    a, b, m = opens(one), opens(two), opens(mine_)
+    for i, what in enumerate(("a", "new", "inside")):
+        click(one, a, what)
+        until(lambda: len(over()) == i + 1, 6)
+    check("what a click brings goes over: from the page, from a new tab, from a frame in it", over() == {"report.csv": "/a", "report (1).csv": "/new", "report (2).csv": "/inside"}, over(), refused)
+    check("  and my file of that name is as it was", until(lambda: here() == {"report.csv": "mine"}, 3), here())
+    check("  nobody asked, so nobody hears; it is written down here", quiet(one, two) and sum("report" in x and "went to" in x for x in refused) == 3, refused, one.events[-3:])
+
+    where = {"behavior": "allowAndName", "downloadPath": "/wanted", "eventsEnabled": True}
+    two("Browser.setDownloadBehavior", b, **where | {"downloadPath": "/other"}), one("Browser.setDownloadBehavior", a, **where)
+    click(one, a, "a")
+    said = hears(one)
+    number = said["params"]["guid"]
+    check("asked for: it goes where they say, under its number", said["params"]["filePath"] == f"/wanted/{number}" and said["sessionId"] == a and over().get(number) == "/a", said, over())
+    check("  the other connection hears nothing, and there is one of it", quiet(two) and len(over()) == 4 and here() == {"report.csv": "mine"}, two.events[-3:], over(), here())
+    one("Browser.setDownloadBehavior", **where | {"behavior": "allow"})
+    os.remove(f"{T}/there/report.csv"), click(one, a, "a")
+    said = hears(one)
+    check("  or under its name", said["params"].get("filePath") == "/wanted/report.csv" and "sessionId" not in said and over().get("report.csv") == "/a", said, over())
+    click(one, a, "a")
+    check("the next one that nobody asked for goes to the usual place", until(lambda: over().get("report (3).csv") == "/a", 6) and quiet(one), over())
+
+    one("Browser.setDownloadBehavior", a, **where)
+    click(mine_, m, "a")
+    check("a chat here saves something just then: it is here, under its name", until(lambda: here() == {"report.csv": "mine", "report (1).csv": "/a"}, 6) and len(over()) == 5, here(), over())
+    SLOW[0] = 2
+    click(one, a, "a")
+    start = time.time()
+    quick = [one("Browser.getVersion") and time.time() - start for _ in range(5) if not time.sleep(.2)]
+    waits, said = not [e for e in one.events if e["params"].get("state") == "completed"], hears(one)
+    check("a file that takes its time: they hear of it once it is there, and the rest goes on", waits and quick[-1] < 1.9 and time.time() - start > 2 and over().get(said["params"]["guid"]) == "/a", waits, quick, said)
+    check("  from its page too", hears(one, 2, "Page")["params"]["state"] == "completed", one.events[-3:])
+    SLOW[0] = 0
+    before, browser.LARGE = over(), 100_000
+    click(one, a, "large"), one("Browser.setDownloadBehavior", a, **where), time.sleep(1), click(one, a, "large")
+    said = hears(one)
+    check("one that is too large ends, and is nowhere", said["params"]["state"] == "canceled" and until(lambda: len(here()) == 2, 4) and over() == before, said, here(), over())
+    one("Browser.setDownloadBehavior", a, **where)
+    [x.s.shutdown(socket.SHUT_RDWR) for x in (one, two)]
+    until(lambda: theirs.asked is None, 5)
+    three = Cdp(at)
+    c = three("Target.attachToTarget", targetId=next(iter(listed(three))), flatten=True)["sessionId"]
+    click(three, c, "a")
+    check("who asked is gone: another one brings the next, to the usual place", until(lambda: len(over()) == len(before) + 1, 6) and quiet(three), over(), refused[-3:])
+    check("nothing is left of it here", until(lambda: not [x for x in os.listdir(T) if x.startswith("lent-")], 5) and len(here()) == 2, here(), os.listdir(T))
 
 if PART == "tool":
     ab = shutil.which("agent-browser") or sys.exit("no agent-browser here")  # the tool our chats use
@@ -499,8 +680,13 @@ if PART == "tool":
     check("what a chat here downloads stays here", os.path.exists(f"{browser.SAVED}/mine.txt") and not os.path.exists(f"{T}/there/mine.txt"), os.listdir(T), os.path.isdir(browser.SAVED) and os.listdir(browser.SAVED))
     # (Chrome fetches an update of its own extensions there, as downloads.html)
     check("and nothing of theirs", [x for x in os.listdir(browser.SAVED) if not x.startswith("downloads.html")] == ["mine.txt"], os.listdir(browser.SAVED))
-    run("tab", "new", page), run("download", "#d", f"{T}/there/again.txt"), run("tab", "close")
-    check("agent-browser: one more download", os.path.exists(f"{T}/there/again.txt"))
+    SLOW[0] = 4
+    run("tab", "new", page), run("download", "#d", f"{T}/there/again.txt")
+    SLOW[0] = 0
+    check("agent-browser: one more download, over a slow connection", os.path.exists(f"{T}/there/again.txt"))
+    run("click", "#d")
+    check("agent-browser: a click on a file", until(lambda: "from-the-web" in open(f"{T}/there/got (1).txt").read() if os.path.exists(f"{T}/there/got (1).txt") else 0, 5), os.listdir(f"{T}/there"))
+    run("tab", "close")
     said = run("screenshot", f"{T}/there/shot.png")
     check("agent-browser: screenshot", os.path.exists(f"{T}/there/shot.png"), said)
     said = run("open", "https://example.com"), run("get", "url"), run("get", "text", "body")

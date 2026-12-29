@@ -6,7 +6,7 @@ import gate
 LEADS = {  # what names lead to, as their owners would have it
     "page.test": ["93.184.215.14"], "mybank.test": ["93.184.215.14"], "www.google.com": ["93.184.215.14"], "six.test": ["2606:4700::1111"], "both.test": ["127.0.0.1", "93.184.215.14", "::1"], "home.test": ["100.99.99.99"],
     "here.test": ["127.0.0.1"], "here6.test": ["::1"], "mapped.test": ["::ffff:127.0.0.1"], "mapped10.test": ["::ffff:10.0.0.1"], "zero.test": ["0.0.0.0"], "ten.test": ["10.43.0.1"],
-    "tail.test": ["100.64.0.7"], "tail6.test": ["fd7a:115c:a1e0::7"], "cloud.test": ["169.254.169.254"], "link.test": ["fe80::1"], "lan.test": ["192.168.1.1", "172.16.0.1"]}
+    "nat.test": ["64:ff9b::7f00:1", "64:ff9b::10.43.0.1", "64:ff9b:1::1"], "tail.test": ["100.64.0.7"], "tail6.test": ["fd7a:115c:a1e0::7"], "cloud.test": ["169.254.169.254"], "link.test": ["fe80::1"], "lan.test": ["192.168.1.1", "172.16.0.1"]}
 real, asked, bad = socket.getaddrinfo, [], []
 
 

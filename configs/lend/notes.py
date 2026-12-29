@@ -4,47 +4,58 @@
 Agents write in the live folder. Git never does: it works on a copy beside it, and a merged note goes
 into the live folder in one move, only if nobody wrote in it meanwhile. Lines that both sides added are
 all kept. What the live folder held when we last looked is kept too (Seen), because without it nothing
-could tell "added there" from "deleted here".
+could tell "added there" from "deleted here". One note that can't be read or written is left out and
+named (Notes.wrong); the others go on.
 
 Only one side talks to the other (lend.py). There, `lend-notes` waits for its questions on stdin for as
 long as the connection stands, so that it remembers which notes it changed a moment ago.
 """
-import glob, os, subprocess, sys, tempfile, time
+import contextlib, fcntl, glob, os, re, stat, subprocess, sys, tempfile, time
 
 LIVE = os.path.expanduser("~/.claude/projects")
 KEPT = os.path.expanduser(os.environ.get("LEND_KEPT", "~/.local/share/lend"))
 FOLDERS = ("-personal", "-work")  # those of my projects; the rest are experiments
+LARGEST = 1 << 20  # what is longer is no note
 # (What comes from the other side is text, never a link to a file here or a program to run.)
 SAFE = {"core.symlinks": "false", "core.hooksPath": "/dev/null", "submodule.recurse": "false", "transfer.fsckObjects": "true"}
 ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_COUNT": str(len(SAFE)),
        **{f"GIT_CONFIG_{x}_{i}": kv[x == "VALUE"] for i, kv in enumerate(SAFE.items()) for x in ("KEY", "VALUE")},
        **{f"GIT_{who}_{what}": v for who in ("AUTHOR", "COMMITTER") for what, v in (("NAME", "notes"), ("EMAIL", "notes@example.com"))}}
+BYTES = {"encoding": "utf8", "errors": "surrogateescape"}  # (so that what isn't UTF-8 comes out as it went in)
 
 
-def git(folder, *args, **kw):
-    return subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, env=ENV, **kw)
+def git(folder, *args):
+    return subprocess.run(["git", "-C", folder, *args], capture_output=True, env=ENV, **BYTES)
 
 
 def text(path):
+    """What is in it, without zero bytes: with one, git takes it for no text and keeps only one side's lines. None: there is none."""
     try:
-        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf8", newline="") as f:
-            return f.read()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
+    try:
+        s = os.fstat(fd)
+        if not stat.S_ISREG(s.st_mode) or s.st_size > LARGEST:
+            raise ValueError("not a file, or over 1 MB, so it is no note")
+        with open(fd, newline="", closefd=False, **BYTES) as f:
+            return f.read().replace("\0", "")
+    finally:
+        os.close(fd)
 
 
 def steady(path):
     """What is in a note once it holds still. None: there is none. False: someone is writing, so later."""
-    try:
-        first = text(path)
-        if first is None:
-            return None
+    first = text(path)
+    if first is None:
+        return None
+    with contextlib.suppress(FileNotFoundError):  # (being replaced)
         if first and time.time() - os.stat(path).st_mtime > 2:
             return first
         time.sleep(.004)
-        return first if first and first == text(path) else False
-    except (UnicodeDecodeError, FileNotFoundError):
-        return False
+        if first and first == text(path) and not re.search("[\udc80-\udcff]", first):  # (those: cut within a letter)
+            return first
+    return False
 
 
 def stamp(path):
@@ -57,27 +68,36 @@ def stamp(path):
 
 def put(path, content):
     new = f"{os.path.dirname(path)}/.{os.path.basename(path)}.new"
-    with open(new, "w", encoding="utf8", newline="") as f:
-        f.write(content)
+    try:
+        with open(new, "w", newline="", **BYTES) as f:
+            f.write(content)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(new)
+        raise
     return new
 
 
 def union(base, mine, theirs):
     with tempfile.TemporaryDirectory() as t:
         for name, content in zip("mbt", (mine, base, theirs)):
-            with open(f"{t}/{name}", "w", encoding="utf8", newline="") as f:
+            with open(f"{t}/{name}", "w", newline="", **BYTES) as f:
                 f.write(content)
-        return subprocess.run(["git", "merge-file", "--union", "-p", f"{t}/m", f"{t}/b", f"{t}/t"],
-                              capture_output=True, text=True, encoding="utf8").stdout
+        done = subprocess.run(["git", "merge-file", "--union", "-p", f"{t}/m", f"{t}/b", f"{t}/t"], capture_output=True, **BYTES)
+    return done.stdout if done.returncode == 0 else f"{mine.rstrip()}\n{theirs}"  # (rather twice than not at all)
 
 
 class Seen(dict):
     """What each live note held when we last looked. On disk as well, for after a restart."""
 
     def __init__(self, folder):
-        os.makedirs(folder, exist_ok=True)
+        super().__init__()
         self.folder = folder
-        super().__init__((f, text(f"{folder}/{f}")) for f in os.listdir(folder) if f.endswith(".md"))
+        os.makedirs(folder, exist_ok=True)
+        for f in os.listdir(folder):
+            if f.endswith(".md"):
+                with contextlib.suppress(OSError, ValueError):  # (not known, then: nothing is lost by that)
+                    super().__setitem__(f, text(f"{folder}/{f}"))
 
     def __setitem__(self, name, content):
         if self.get(name) != content:
@@ -86,54 +106,79 @@ class Seen(dict):
 
     def drop(self, name):
         if self.pop(name, None) is not None:
-            os.remove(f"{self.folder}/{name}")
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(f"{self.folder}/{name}")
 
 
 class Notes:
     def __init__(self, live, kept):
-        self.live, self.copy = live, f"{kept}/copy"
-        os.makedirs(live, exist_ok=True)
-        os.makedirs(self.copy, exist_ok=True)
-        if not os.path.isdir(f"{self.copy}/.git"):
-            git(self.copy, "init", "-qb", "main")
-            with open(f"{self.copy}/.gitattributes", "w") as f:
-                f.write("*.md merge=union\n")
-        self.seen = Seen(f"{kept}/seen")
+        self.live, self.copy, self.kept = live, f"{kept}/copy", kept
+        self.seen = None
         self.still = {}  # name -> how both files looked when they were last the same
         self.gave = {}  # name -> [(before, after, when)]: what we wrote into a live note a moment ago
         self.saved = 0  # times a writer still had the old note in hand, and nothing was lost
         self.newest, self.changed = "", True  # the copy's newest commit, and whether it misses something
+        self.wrong = []  # what did not work this time
+
+    def ready(self):
+        """All its folders are there. (A project may be deleted with its notes at any time.)"""
+        os.makedirs(self.live, exist_ok=True)
+        if self.seen is None:
+            os.makedirs(self.copy, exist_ok=True)
+            self.git("init", "-qb", "main")
+            for path, content in ((".gitattributes", "*.md merge=union\n"), (".git/info/exclude", ".*.new\n")):
+                os.makedirs(os.path.dirname(f"{self.copy}/{path}"), exist_ok=True)
+                with open(f"{self.copy}/{path}", "w") as f:
+                    f.write(content)
+            self.seen = Seen(f"{self.kept}/seen")
+
+    def git(self, *args):
+        done = git(self.copy, *args)
+        if done.returncode:
+            raise ValueError(f"git {args[0]}: {(done.stderr or done.stdout).strip()[-200:]}")
+        return done.stdout.strip()
 
     def names(self, folder):
         return {f.name for f in os.scandir(folder) if f.name.endswith(".md") and f.name[0] != "." and f.is_file(follow_symlinks=False)}
 
     def exchange(self):
         """The live folder and the copy take each other's changes."""
-        for f in sorted(self.names(self.live) | self.names(self.copy) | set(self.seen)):
-            here, kept = f"{self.live}/{f}", f"{self.copy}/{f}"
-            looks = stamp(here), stamp(kept)
-            if None not in looks and self.still.get(f) == looks and f not in self.gave:
-                continue
-            mine = steady(here)
-            if mine is False:
-                continue
-            theirs, base = text(kept), self.old_in_hand(f, mine, self.seen.get(f))
-            if mine == theirs:
-                self.seen[f] = mine
-                if None not in looks and time.time() - max(looks[0][0], looks[1][0]) / 1e9 > .1:
-                    self.still[f] = looks
-                continue
-            if mine is None:
-                new = None if theirs == base else theirs  # deleted here; stays if the others wrote in it since
-            elif theirs is None:
-                new = mine if mine != base else None
-            elif mine == base:
-                new = theirs
-            elif theirs == base:
-                new = mine
-            else:
-                new = union(base or "", theirs, mine)
-            self.settle(f, here, kept, mine, theirs, new)
+        live = self.names(self.live)
+        if not live and len(self.seen) > 1:  # all of them at once: the folder went, and not each note in it, so they come back
+            for f in list(self.seen):
+                self.seen.drop(f)
+        for f in sorted(live | self.names(self.copy) | set(self.seen)):
+            try:
+                self.one(f, f"{self.live}/{f}", f"{self.copy}/{f}")
+            except (OSError, ValueError) as e:
+                self.wrong.append(f"{f}: {getattr(e, 'strerror', None) or e}")
+
+    def one(self, f, here, kept):
+        looks = stamp(here), stamp(kept)
+        if None not in looks and self.still.get(f) == looks and f not in self.gave:
+            return
+        mine = steady(here)
+        if mine is False:
+            return
+        theirs, base = text(kept), self.old_in_hand(f, mine, self.seen.get(f))
+        if mine == theirs:
+            if mine is None:  # deleted on both sides
+                return self.seen.drop(f)
+            self.seen[f] = mine
+            if None not in looks and time.time() - max(looks[0][0], looks[1][0]) / 1e9 > .1:
+                self.still[f] = looks
+            return
+        if mine is None:
+            new = None if theirs == base else theirs  # deleted here; stays if the others wrote in it since
+        elif theirs is None:
+            new = mine if mine != base else None
+        elif mine == base:
+            new = theirs
+        elif theirs == base:
+            new = mine
+        else:
+            new = union(base or "", theirs, mine)
+        self.settle(f, here, kept, mine, theirs, new)
 
     def old_in_hand(self, f, mine, base):
         """A writer reads a note, thinks, and writes it back whole. If we changed it in between, what we
@@ -176,25 +221,34 @@ class Notes:
                 self.seen[f] = mine
 
     def take(self):
-        """The live folder's changes go into the copy, as a commit. Returns the newest one."""
-        self.exchange()
-        if self.changed:  # (git is slow on a busy computer, and mostly nothing has)
-            git(self.copy, "add", "-A")
-            git(self.copy, "commit", "-qm", "notes")
-            self.newest = git(self.copy, "rev-parse", "-q", "--verify", "HEAD").stdout.strip()
-            self.changed = False
+        """The live folder's changes go into the copy, as a commit. Returns the newest one ("": there is none)."""
+        self.wrong = []
+        try:
+            for lock in glob.glob(f"{self.copy}/.git/*.lock") + glob.glob(f"{self.copy}/.git/refs/**/*.lock", recursive=True):
+                if (looks := stamp(lock)) and time.time() - looks[0] / 1e9 > 60:  # (a git that was killed left it, and every later one stops at it)
+                    os.remove(lock)
+            self.ready()
+            self.exchange()
+            if self.changed:  # (git is slow on a busy computer, and mostly nothing has)
+                self.git("add", "-A")
+                if git(self.copy, "diff", "--cached", "--quiet").returncode or os.path.exists(f"{self.copy}/.git/MERGE_HEAD"):
+                    self.git("commit", "-qm", "notes")
+                self.newest = self.git("rev-parse", "-q", "--verify", "HEAD")
+                self.changed = False
+        except (OSError, ValueError) as e:  # (the next time does it all)
+            self.wrong.append(str(e))
         return self.newest
 
     def merge(self, ref):
         """The other side's come in."""
-        if git(self.copy, "merge", "-q", "--no-edit", "--allow-unrelated-histories", ref).returncode:
-            for line in git(self.copy, "-c", "core.quotePath=false", "status", "--porcelain").stdout.splitlines():
-                if line[:2] in ("UD", "DU"):  # one side deleted what the other wrote in: it stays
-                    git(self.copy, "add", "--", line[3:].strip('"'))
-            git(self.copy, "add", "-A")
-            git(self.copy, "commit", "-qm", "both")
+        done = git(self.copy, "merge", "-q", "--no-edit", "--allow-unrelated-histories", ref)
+        if done.returncode:  # one side deleted what the other wrote in: it stays, as it is still there
+            git(self.copy, "add", "-A"), git(self.copy, "commit", "-qm", "both")
         self.changed = True
-        return self.take()
+        newest = self.take()
+        if git(self.copy, "merge-base", "--is-ancestor", ref, "HEAD").returncode:
+            self.wrong.append(f"git merge: {(done.stderr or done.stdout).strip()[-200:]}")
+        return newest
 
 
 def folders():
@@ -210,7 +264,10 @@ def notes(name):
 
 
 def serve():
-    """`take` and `merge NAME…`, one a line; the answer is each folder's newest commit, then a dot."""
+    """`take` and `merge NAME…`, one a line; the answer is each folder's newest commit, `! …` for what did not work, then a dot."""
+    os.makedirs(KEPT, exist_ok=True)
+    only = open(f"{KEPT}/lock", "w")
+    fcntl.flock(only, fcntl.LOCK_EX)  # (that of a connection which is gone may still be at it)
     mine = {}
     for line in sys.stdin:
         what, *names = line.split()
@@ -218,6 +275,8 @@ def serve():
             if name not in mine:
                 mine[name] = notes(name)
             print(name, mine[name].take() if what == "take" else mine[name].merge("from-home"))
+            for x in mine[name].wrong[:20]:
+                print("!", re.sub(r"[^ -~]", "?", f"{name}: {x}")[:400])
         print(".", flush=True)
 
 

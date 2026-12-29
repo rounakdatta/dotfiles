@@ -9,7 +9,7 @@ let
   cfg = config.programs.lend;
 
   lend = pkgs.runCommand "lend" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-    install -m 644 -Dt $out/lib/lend ${./.}/{lend,browser,gate,disk,notes,spare}.py
+    install -m 644 -Dt $out/lib/lend ${./.}/{lend,browser,gate,disk,far,notes,spare}.py
     makeWrapper ${pkgs.python3}/bin/python3 $out/bin/lend --add-flags "-B $out/lib/lend/lend.py" \
       --prefix PATH : ${lib.makeBinPath [ config.programs.password-store.package pkgs.git pkgs.openssh ]}
     makeWrapper $out/bin/lend $out/bin/lent-chrome --add-flags chrome
@@ -60,12 +60,15 @@ in
     (lib.mkIf cfg.enable {
       home.packages = [ lend ];
       xdg.configFile."lend.json".text = builtins.toJSON { inherit (cfg) browsers closed disk; };
+      # What agents are told: Claude Code and Codex load these into every session.
       home.file.".claude/rules/lend.md".source = ./rule.md;
+      home.file.".codex/AGENTS.md".text = builtins.readFile ./rule.md;
     })
 
     (lib.mkIf config.programs.borrow.enable {
       # In place of the real ones, wherever the profile brings them in.
       programs.password-store.package = lib.mkForce (lib.hiPrio borrow);
+      programs.veans.passPackage = config.programs.password-store.package;
       home.activation.passwordStore = lib.mkForce (lib.hm.dag.entryAnywhere "");
     })
   ];

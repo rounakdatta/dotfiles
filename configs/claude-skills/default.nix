@@ -64,17 +64,26 @@ in
           printf '%s/.claude/skills\n' "$root"
         }
 
-        if [ ! -d "$CACHE_DIR" ]; then
-          git clone -b ${cfg.privateRepo.ref} ${cfg.privateRepo.url} "$CACHE_DIR"
-        # A failed fetch (no network yet at boot, say) keeps the skills already
-        # here instead of aborting every activation step after this one.
-        elif git -C "$CACHE_DIR" fetch origin ${cfg.privateRepo.ref}; then
-          git -C "$CACHE_DIR" checkout ${cfg.privateRepo.ref} || true
-          git -C "$CACHE_DIR" reset --hard origin/${cfg.privateRepo.ref}
-          git -C "$CACHE_DIR" clean -fd
-        else
-          echo "note: agent-smith not fetched; keeping the skills already in $CACHE_DIR" >&2
-        fi
+        # A branch as its remote has it now, asked for once a run: many skills
+        # come from the same one. What fails (no network yet at boot, not
+        # signed in to GitHub yet, a lock that a killed git left) keeps what is
+        # here and says so, instead of ending every activation step after this
+        # one. False: there is nothing here at all.
+        asked=" "
+        up_to_date() { # folder, address, branch
+          case "$asked" in
+            *" $1@$3 "*) ;;
+            *)
+              asked="$asked$1@$3 "
+              if [ -d "$1/.git" ]; then git -C "$1" fetch origin "$3"; else git clone -b "$3" "$2" "$1"; fi \
+                || echo "note: $2 can't be read now" >&2
+              ;;
+          esac
+          [ -d "$1/.git" ] || return 1
+          { git -C "$1" checkout -q -f -B "$3" "origin/$3" && git -C "$1" clean -qfd; } || echo "note: $1 stays as it is" >&2
+        }
+
+        up_to_date "$CACHE_DIR" ${cfg.privateRepo.url} ${cfg.privateRepo.ref} || true
 
         # Remove only previously managed links.
         if [ -f "$MANAGED_LINKS_FILE" ]; then
@@ -164,19 +173,9 @@ in
                 repo_url="https://github.com/''${repo_path}.git"
                 repo_cache_dir="$EXTERNAL_CACHE_DIR/$(printf '%s' "''${repo_path}" | tr '/' '_')"
 
-                # A repository that can't be read (not signed in to GitHub yet,
-                # say) costs its own skills, not every step after this one.
-                if [ ! -d "$repo_cache_dir/.git" ]; then
-                  if ! git clone -b "$ref" "$repo_url" "$repo_cache_dir"; then
-                    echo "note: skipping $skill_name: $repo_path can't be read" >&2
-                    continue
-                  fi
-                elif git -C "$repo_cache_dir" fetch origin "$ref"; then
-                  git -C "$repo_cache_dir" checkout "$ref" || true
-                  git -C "$repo_cache_dir" reset --hard "origin/$ref"
-                  git -C "$repo_cache_dir" clean -fd
-                else
-                  echo "note: $repo_path not fetched; keeping the $skill_name already here" >&2
+                if ! up_to_date "$repo_cache_dir" "$repo_url" "$ref"; then
+                  echo "note: skipping $skill_name: it comes from $repo_path" >&2
+                  continue
                 fi
 
                 resolved_skill_dir="$repo_cache_dir/''${subpath}"

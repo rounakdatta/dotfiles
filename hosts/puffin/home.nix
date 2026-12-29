@@ -10,15 +10,17 @@
     borrow.enable = true;
     lend.enable = lib.mkForce false;
 
-    # Its own keys, which open nothing else: one signs commits, one reads and
-    # writes agent-smith. GitHub itself is `gh auth login`, once.
+    # Its own keys, which open nothing else: one signs commits, one reads
+    # agent-smith. For GitHub itself it has a fine-grained token for the
+    # repositories of work only (`gh auth login --with-token`), never an
+    # ordinary sign-in: that could push to the repositories that run home.
     git = {
       signing = {
         format = lib.mkForce "ssh";
         key = lib.mkForce "~/.ssh/signing";
       };
       settings = {
-        url = lib.mkForce { "https://github.com/".insteadOf = "git@github.com:"; };
+        url = lib.mkForce { "https://github.com/".insteadOf = [ "git@github.com:" "ssh://git@github.com/" ]; };
         credential."https://github.com".helper = "!gh auth git-credential";
       };
     };
@@ -49,4 +51,5 @@
   home.activation = lib.genAttrs [ "importGpgKey" "trustOwnGpgKey" "restoreAtuin" ] (_: lib.mkForce (lib.hm.dag.entryAnywhere ""));
 
   home.file.".claude/rules/this-computer.md".source = ./rule.md;
+  home.file.".codex/AGENTS.md".text = builtins.readFile ./rule.md;
 }

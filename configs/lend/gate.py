@@ -7,6 +7,7 @@ port that answers only from inside gets nowhere, whatever else it leads to and h
 import contextlib, ipaddress, socket, socketserver, threading, time
 
 PORTS, PATIENCE = (80, 443), 10  # (seconds, for each address of a name)
+NET = ipaddress.ip_network("0.0.0.0/0"), ipaddress.ip_network("2000::/3")  # (of IPv6 only what is given out: beside it are ways back in)
 OPEN = "www.google.com", "challenges.cloudflare.com", "cdnjs.cloudflare.com"  # other sites need these, for captchas and scripts
 
 
@@ -20,8 +21,8 @@ def addresses(name, port, door, closed):
     """Where a browser may go for this name. `door()` is the address of the private sites."""
     if port not in PORTS or within(name, closed):
         raise PermissionError("closed")
-    found = socket.getaddrinfo(name, port, type=socket.SOCK_STREAM)
-    return [(family, to) for family, _, _, _, to in found if ipaddress.ip_address(to[0]).is_global or port == 443 and to[0] == door()]
+    found = [(family, to, ipaddress.ip_address(to[0])) for family, _, _, _, to in socket.getaddrinfo(name, port, type=socket.SOCK_STREAM)]
+    return [(family, to) for family, to, ip in found if ip.is_global and any(ip in x for x in NET) or port == 443 and to[0] == door()]
 
 
 def connect(*where):

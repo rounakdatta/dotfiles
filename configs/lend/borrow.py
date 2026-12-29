@@ -3,30 +3,38 @@
 
   pass [show] NAME          pass ls [FOLDER]          pass find WORD…
   pass insert [-m] NAME     a new entry; one that exists is changed at home
+  pass git push             home sends its store to where it always goes
 
 It works for as long as home's connection stands (lend.py at home). Nothing is kept here.
 """
 import json, os, socket, sys
 
 HOME = os.path.expanduser(os.environ.get("BORROW_FROM", "~/.cache/lend/home.sock"))
+LARGEST = 1 << 20
+# command -> the options that change nothing here
+KNOWN = {"show": {"-o", "--password", "-n", "--noparsing", "-u", "--unsafe", "-f", "--force", "--nosync"}, "ls": {"-f", "--flat"}, "find": set(),
+         "insert": {"-m", "--multiline", "-e", "--echo", "-f", "--force"}, "git": set(), "sync": set(), "version": set()}
+SAME = {"list": "ls", "search": "find", "add": "insert"}
+AT_HOME = {"init", "edit", "generate", "rm", "remove", "delete", "mv", "rename", "cp", "copy", "grep", "otp", "create", "new", "cat"}
 
 
 def ask(what, name="", body=b""):
+    gone = "home is not connected right now, and passwords are only there. It calls again by itself, usually within a minute."
     try:
         s = socket.socket(socket.AF_UNIX)
         s.settimeout(45)
         s.connect(HOME)
         s.sendall(json.dumps({"do": what, "name": name, "bytes": len(body)}).encode() + b"\n" + body)
         f = s.makefile("rb")
-        first = f.readline()
-        if not first:
-            raise ConnectionError
-        said = json.loads(first)
+        said = json.loads(f.readline() or "x")
+        content = f.read()
     except (OSError, ValueError):
-        sys.exit("home is not connected right now, and passwords are only there. It calls again by itself, usually within a minute.")
+        sys.exit(gone)
     if "no" in said:
         sys.exit(f"{name or what}: {said['no']}")
-    return f.read()
+    if len(content) != said.get("bytes", len(content)):
+        sys.exit(f"{name or what}: the connection was lost on the way, and this is not all of it. Ask again")
+    return content
 
 
 def tree(names, folder):
@@ -47,29 +55,43 @@ def tree(names, folder):
 def main(tool, args):
     options = {a for a in args if a.startswith("-")}
     words = [a for a in args if not a.startswith("-")]
-    known = {"show", "ls", "list", "find", "search", "insert", "add", "git", "sync", "help", "version"}
-    what = words.pop(0) if words and words[0] in known else "show" if words else "ls"
-    if options & {"--help", "-h"} or what == "help":
+    if options & {"--help", "-h"} or words[:1] == ["help"]:
         return print(__doc__)
-    if what in ("git", "sync"):
-        return print("home keeps the store; nothing to do here")
+    what = SAME.get(words[0], words[0]) if words else "version" if "--version" in options else "ls"
+    if what in AT_HOME:
+        sys.exit(f"{tool} {what} works only at home")
+    if what not in KNOWN:
+        what = "show"
+    elif words:
+        words.pop(0)
+    if what == "git":  # (its options are git's)
+        if words != ["push"] or options:
+            sys.exit(f"the store's git is at home. From here only `{tool} git push` works")
+        return ask("push")
+    if odd := options - KNOWN[what] - {"--version"}:  # above all -c: there is no clipboard here, and a password on the screen is not what was asked for
+        sys.exit(f"{tool} {what} knows no {' '.join(sorted(odd))} here")
+    if what == "sync":
+        return ask("push")
     if what == "version":
         return print("borrowed from home")
     names = lambda: ask("names").decode().split("\n")
-    if what in ("find", "search"):
-        return print("\n".join(n for n in names() if all(w.lower() in n.lower() for w in words)))
-    if what in ("ls", "list"):
-        if "-f" in options or "--flat" in options:
+    if what == "find":
+        return print("\n".join(n for n in names() if any(w.lower() in n.lower() for w in words)))
+    if what == "ls":
+        if options:
             return print("\n".join(n for n in names() if n.startswith(words[0] if words else "")))
         return tree(names(), words[0] if words else "")
     if not words:
         sys.exit(__doc__)
-    if what in ("insert", "add"):
+    if what == "insert":
+        whole = tool == "gopass" or options & {"-m", "--multiline"}
         if sys.stdin.isatty() and not options & {"-m", "--multiline"}:
             import getpass
             body = getpass.getpass(f"Enter password for {words[0]}: ").encode() + b"\n"
         else:
-            body = sys.stdin.buffer.read()
+            body = sys.stdin.buffer.read(LARGEST + 1) if whole else sys.stdin.buffer.readline(LARGEST + 1)
+        if len(body) > LARGEST:
+            sys.exit("too large for an entry: it may have 1 MB")
         if not body.strip():
             sys.exit("nothing was given to keep")
         return ask("insert", words[0], body)
@@ -79,11 +101,12 @@ def main(tool, args):
         if "not in the password store" not in str(no):
             raise
         return tree(names(), words[0])
-    lines = content.decode().split("\n")
+    lines = content.split(b"\n")
     if tool == "gopass" and len(words) > 1:  # gopass show NAME KEY
-        return print(next((x.split(":", 1)[1].strip() for x in lines if x.lower().startswith(words[1].lower() + ":")), None) or sys.exit(f"no {words[1]} in it"))
-    if options & {"-o", "--password"}:
-        return print(lines[0])
+        found = [x.split(b":", 1)[1].strip() for x in lines if x.lower().startswith(words[1].lower().encode() + b":")]
+        content = found[0] + b"\n" if found else sys.exit(f"no {words[1]} in it")
+    elif options & {"-o", "--password"}:
+        content = lines[0] + b"\n"
     sys.stdout.buffer.write(content)
 
 

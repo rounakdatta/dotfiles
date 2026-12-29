@@ -546,7 +546,8 @@ in
       ];
       browsers =
         let
-          ab = "~/personal/agent-smith/lyric-automate-mic-doctor-refresh/scripts/ab tab list";
+          # (the copy that every activation brings up to date, configs/claude-skills)
+          ab = "~/.cache/agent-smith/lyric-automate-mic-doctor-refresh/scripts/ab tab list";
         in
         {
           personal = {

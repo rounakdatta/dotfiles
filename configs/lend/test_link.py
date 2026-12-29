@@ -1,0 +1,252 @@
+"""python3 test_link.py: `lend run` over a real connection, to an sshd of its own on this computer, and what can go wrong with it."""
+import contextlib, getpass, http.server, io, json, os, resource, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time, urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+T = tempfile.mkdtemp(dir="/tmp")
+HOME, THERE = f"{T}/my/home", f"{T}/my-home"  # (a project of the same name in both, as on two computers of mine)
+WORK, PERSONAL = (f".claude/projects/{HOME.replace('/', '-')}-{x}/memory" for x in ("work", "personal"))
+sys.dont_write_bytecode = True
+bad = []
+
+
+def check(what, right, *saw):
+    print("ok  " if right else "BAD ", what, "" if right else saw, flush=True)
+    right or bad.append(what)
+
+
+def soon(what, seconds=40):
+    """Until it is so."""
+    end = time.time() + seconds
+    while time.time() < end:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            if got := what():
+                return got
+        time.sleep(.1)
+    return False
+
+
+def write(path, content, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(content)
+    os.chmod(path, mode)
+
+
+def text(path):
+    with contextlib.suppress(FileNotFoundError), open(path) as f:
+        return f.read()
+
+
+def port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# -- the other computer: an sshd for this user, whose every command runs in a home of its own ------------
+DOOR, THEIR_SERVICE, MY_SERVICE, STATUS = port(), port(), port(), port()
+for name in ("host", "key"):
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{T}/{name}"], check=True)
+write(f"{T}/bin/over-there", f'''#!/usr/bin/env bash
+export HOME={THERE} PATH={T}/bin:$PATH LEND_KEPT={THERE}/.local/share/lend
+cd && exec bash -c "$SSH_ORIGINAL_COMMAND"
+''', 0o755)
+for tool, program in (("lend-notes", "notes.py"), ("lend-spare", "spare.py")):
+    write(f"{T}/bin/{tool}", f"#!/usr/bin/env bash\nexec python3 -B {HERE}/{program}\n", 0o755)
+write(f"{T}/sshd_config", f'''Port {DOOR}
+ListenAddress 127.0.0.1
+HostKey {T}/host
+AuthorizedKeysFile {T}/key.pub
+StrictModes no
+PidFile none
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+StreamLocalBindUnlink yes
+ClientAliveInterval 2
+ClientAliveCountMax 2
+MaxSessions 50
+SetEnv PATH={os.environ["PATH"]}
+ForceCommand {T}/bin/over-there
+''')
+os.makedirs(f"{THERE}/.cache/lend")
+
+
+def sshd():
+    p = subprocess.Popen([shutil.which("sshd") or "/usr/sbin/sshd", "-D", "-e", "-f", f"{T}/sshd_config"], stderr=open(f"{T}/sshd.log", "a"), start_new_session=True)
+    assert soon(lambda: socket.create_connection(("127.0.0.1", DOOR), 1).close() or True), text(f"{T}/sshd.log")
+    return p
+
+
+# -- home: a store of passwords that is only files, a service, and the log of the machine's provider ------
+write(f"{T}/home-bin/pass", f'#!/usr/bin/env bash\n[ "$1" = show ] && exec cat "{T}/store/$2"\nexit 1\n', 0o755)
+for name, content in {"lend/never": "bank\n", "work/token": "abc\n", "lend/events": "TOKEN\n",
+                      "lend/disk": f"KEY\nto: root@127.0.0.1:{port()}\nhost key: ssh-ed25519 AAAA\nmachine: 7007\nsince: 1\nevents: lend/events\n"}.items():
+    write(f"{T}/store/{name}", content), write(f"{HOME}/.password-store/{name}.gpg", "")
+looked = []
+
+
+class Provider(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        looked.append(time.time())
+        body = json.dumps({"pages": 1, "data": [{"id": 9, "username": "other", "action": "linode_rescue", "created": "2026-12-30T00:00:00", "entity": {"type": "linode", "id": 7007}}]}).encode()
+        self.send_response(200), self.send_header("Content-Length", str(len(body))), self.end_headers(), self.wfile.write(body)
+
+    log_message = lambda *_: None
+
+
+class Service(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.sendall(b"mine")
+
+
+provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+service = socketserver.ThreadingTCPServer(("127.0.0.1", MY_SERVICE), Service)
+[threading.Thread(target=x.serve_forever, daemon=True).start() for x in (provider, service)]
+write(f"{HOME}/.config/one.json", json.dumps({"every": 1, "disk": "lend/disk"}))
+write(f"{HOME}/.config/two.json", json.dumps({"every": 1, "disk": "lend/disk", "anHour": 29}))
+os.symlink("one.json", f"{HOME}/.config/lend.json")
+os.environ |= {"HOME": HOME, "PATH": f"{T}/home-bin:{os.environ['PATH']}", "LEND_TO": f"{getpass.getuser()}@127.0.0.1:{DOOR}", "LEND_KEY": f"{T}/key", "LEND_HOST_KEY": " ".join(text(f"{T}/host.pub").split()[:2]),
+               "LEND_AWAY": f"{THERE}/.cache/lend", "LEND_AWAY_KEPT": f"{THERE}/.local/share/lend", "LEND_SERVICES": f"127.0.0.1:{THEIR_SERVICE}=127.0.0.1:{MY_SERVICE}", "LEND_STATUS_PORT": str(STATUS),
+               "LEND_EVENTS": f"http://127.0.0.1:{provider.server_port}/", "BORROW_FROM": f"{THERE}/.cache/lend/home.sock"}
+[os.environ.pop(x, None) for x in ("LEND_RUN", "LEND_KEPT", "LEND_DOOR")]
+RUN, KEPT = f"{HOME}/.cache/lend", f"{HOME}/.local/share/lend"
+
+
+def run(first="", **env):
+    """`lend run`, perhaps with something of it changed first."""
+    code = ["-c", f"import sys; sys.path.insert(0, {HERE!r}); import lend, spare; {first}; lend.run()"] if first else [f"{HERE}/lend.py", "run"]
+    return subprocess.Popen([sys.executable, "-B", *code], env=os.environ | env, stdout=open(f"{T}/log", "a"), stderr=subprocess.STDOUT)
+
+
+def status():
+    return json.loads(text(f"{KEPT}/status.json") or "{}")
+
+
+def password():
+    r = subprocess.run([sys.executable, "-B", f"{HERE}/borrow.py", "work/token"], capture_output=True, text=True)
+    return r.stdout == "abc\n"
+
+
+def reaches():
+    """The service at home, from over there."""
+    with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", THEIR_SERVICE), 1) as s:
+        s.settimeout(2)
+        return s.recv(9) == b"mine"
+    return False
+
+
+def end(p):
+    p.terminate()
+    return p.wait(20)
+
+
+def log():
+    return text(f"{T}/log")[-3000:]
+
+
+door = sshd()
+write(f"{HOME}/{WORK}/from-home.md", "home\n"), write(f"{HOME}/{PERSONAL}/private.md", "mine\n"), write(f"{THERE}/{WORK}/from-there.md", "there\n")
+write(f"{THERE}/.claude/projects/-home-rounak-work/chat.jsonl", "{}\n"), write(f"{THERE}/work/loose.txt", "loose\n")
+p = run()
+check("it connects, and lends passwords and services", soon(lambda: password() and reaches()), log())
+check("notes on work go both ways", soon(lambda: text(f"{THERE}/{WORK}/from-home.md") == "home\n" and text(f"{HOME}/{WORK}/from-there.md") == "there\n"), status(), log())
+check("the others go there", soon(lambda: text(f"{THERE}/{PERSONAL}/private.md") == "mine\n"), status(), log())
+write(f"{THERE}/{PERSONAL}/private.md", "changed there\n"), write(f"{THERE}/{PERSONAL}/new.md", "from there\n"), write(f"{THERE}/{WORK}/last.md", "and this\n")
+soon(lambda: text(f"{HOME}/{WORK}/last.md")), time.sleep(2)
+check("and nothing of them comes back", text(f"{HOME}/{PERSONAL}/private.md") == "mine\n" and text(f"{HOME}/{PERSONAL}/new.md") is None)
+check("the work there is copied", soon(lambda: text(f"{HOME}/.claude/projects/-home-rounak-work/chat.jsonl") and text(f"{KEPT}/from-there/work/loose.txt") == "loose\n"), status(), log())
+said = soon(lambda: (x := json.load(urllib.request.urlopen(f"http://127.0.0.1:{STATUS}/", timeout=5)))["others"] == 1 and x["same"] and x["spared"] and x)
+check("the monitoring is told", said, status(), log())
+
+# Both programs die at once, as when the pod is killed.
+master = subprocess.run(["pgrep", "-f", f"^ssh -N -M .*{RUN}/connection"], capture_output=True, text=True).stdout.split()
+p.kill(), [os.kill(int(x), signal.SIGKILL) for x in master], p.wait()
+check("a hard kill leaves its socket", master and os.path.exists(f"{RUN}/connection"), master)
+p = run()
+check("and the next one connects all the same", soon(lambda: password() and reaches()), log())
+
+# The connection goes: home goes on by itself, and still reads the provider's log.
+os.killpg(door.pid, signal.SIGKILL), door.wait()
+[os.kill(int(x), signal.SIGKILL) for x in subprocess.run(["pgrep", "-f", f"^ssh -N -M .*{RUN}/connection"], capture_output=True, text=True).stdout.split()]
+check("it is lost, and says so", soon(lambda: status()["up"] is False and status()["trouble"]), status(), log())
+write(f"{HOME}/{WORK}/meanwhile.md", "written meanwhile\n")
+check("home's own copies go on", soon(lambda: text(f"{KEPT}/notes/{WORK.split('/')[2]}/copy/meanwhile.md")), status(), log())
+end(p), looked.clear(), shutil.rmtree(f"{KEPT}/from-there")
+os.remove(f"{KEPT}/disk.json")
+p = run()
+check("the provider's log is read though nobody answers", soon(lambda: looked and json.loads(text(f"{KEPT}/disk.json"))["others"]) and "no answer" in soon(lambda: status()["disk"]), status(), log())
+door = sshd()
+check("and it is back when they are", soon(lambda: password() and reaches() and text(f"{THERE}/{WORK}/meanwhile.md")), status(), log())
+end(p)
+
+# A connection that hangs still holds a port.
+stuck = subprocess.Popen(["ssh", "-N", "-F", "none", "-p", str(DOOR), "-i", f"{T}/key", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+                          "-R", f"127.0.0.1:{THEIR_SERVICE}:127.0.0.1:1", f"{getpass.getuser()}@127.0.0.1"])
+assert soon(lambda: socket.create_connection(("127.0.0.1", THEIR_SERVICE), 1).close() or True)
+p = run()
+check("a port that something holds is named, and the rest is lent", soon(lambda: password() and f"127.0.0.1:{THEIR_SERVICE} is not lent yet" in status()["trouble"]), status(), log())
+stuck.send_signal(signal.SIGSTOP)
+check("it is lent as soon as that is gone", soon(reaches) and soon(lambda: status()["trouble"] == ""), status(), log())
+stuck.kill(), stuck.wait()
+
+# Another version or configuration of it.
+os.remove(f"{HOME}/.config/lend.json"), os.symlink("two.json", f"{HOME}/.config/lend.json")
+try:
+    code = p.wait(20)
+except subprocess.TimeoutExpired:
+    code = "still there", p.kill()
+check("it ends by itself when it is out of date", code == 0, code, log())
+
+# No name service, and a disk that is nearly full.
+p, began = run(LEND_DOOR="nowhere.invalid"), time.time()
+check("without a name service it goes on", soon(lambda: "gaierror" in status()["trouble"]) and p.poll() is None, status(), log())
+write(f"{HOME}/{WORK}/no-names.md", "x\n")
+check("and home's own copies too", soon(lambda: text(f"{KEPT}/notes/{WORK.split('/')[2]}/copy/no-names.md")), status(), log())
+end(p)
+p = run("spare.room = lambda size=0: False")
+soon(password), time.sleep(1)
+write(f"{HOME}/{WORK}/full.md", "x\n"), write(f"{THERE}/{WORK}/not-now.md", "x\n")
+check("with a full disk home's own copies go on", soon(lambda: text(f"{KEPT}/notes/{WORK.split('/')[2]}/copy/full.md")), status(), log())
+time.sleep(3)
+check("and nothing comes in", text(f"{HOME}/{WORK}/not-now.md") is None and p.poll() is None)
+check("it hangs up in good order", end(p) == 0 and not os.path.exists(f"{RUN}/connection"), log())
+check("nothing went wrong unseen", "Traceback" not in text(f"{T}/log"), log())
+
+# -- files and commands over it ---------------------------------------------------------------------------
+sys.path.insert(0, HERE)
+import far, lend
+
+c = lend.Connection()
+check("a connection of its own", c.open(), c.trouble)
+write(f"{T}/a file", "one"), write(f"{T}/another", "two")
+name = "it's $(touch no) \"re;port\" ä.csv"
+places = [c.send(f"{T}/{x}", f"{THERE}/Down loads/{name}", free=True) for x in ("a file", "another")]
+check("a file under a name that nothing has", places == [f"{THERE}/Down loads/{name}", f"{THERE}/Down loads/{name[:-4]} (1).csv"] and [text(x) for x in places] == ["one", "two"], places)
+check("or in that place", c.send(f"{T}/another", f"{THERE}/Down loads/{name}") == places[0] and text(places[0]) == "two" and len(os.listdir(f"{THERE}/Down loads")) == 2)
+c.bring(places[0], f"{T}/back")
+check("and back", text(f"{T}/back") == "two")
+
+
+def fails(kind, *a, **kw):
+    try:
+        return a[0](*a[1:], **kw)
+    except kind as e:
+        return f"{type(e).__name__}: {e}"
+
+
+check("one that isn't there", "ValueError" in str(said := fails(Exception, c.bring, f"{THERE}/none", f"{T}/none")) and "No such file" in said, said)
+check("one that is too large", "too large" in str(said := fails(ConnectionError, c.bring, places[0], f"{T}/none", most=2)), said)
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+said = fails(ValueError, c.receive, "head -c 200000000 /dev/zero | tr '\\0' x >&2; echo the reason >&2; exit 3", io.BytesIO(), 100)
+check("a flood of errors fills nothing here", "the reason" in str(said) and resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 50_000, said[-50:], resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before)
+out = io.BytesIO()
+check("nor one of answers", c.receive("yes", out, 100) == 100 == len(out.getvalue()))
+start = time.time()
+said = fails(ValueError, c.receive, "echo a; sleep 30", io.BytesIO(), 100, 1)
+check("one that takes too long is its own fault", "not done after 1 s" in str(said) and time.time() - start < 10 and c.up(), said)
+os.killpg(door.pid, signal.SIGKILL), c.p.kill(), c.p.wait()
+check("without a connection it says that", "ConnectionError" in str(said := fails(ConnectionError, c.receive, "true", io.BytesIO(), 100)), said)
+check("no trace of a run that ended", not subprocess.run(["pgrep", "-f", T], capture_output=True, text=True).stdout.strip(), subprocess.run(["pgrep", "-af", T], capture_output=True, text=True).stdout[:500])
+
+shutil.rmtree(T, ignore_errors=True)
+sys.exit(f"{len(bad)} bad: {bad}" if bad else print("all right"))
