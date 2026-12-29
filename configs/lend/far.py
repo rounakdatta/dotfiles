@@ -22,6 +22,7 @@ def hear(command, f, most, timeout, given=b"", env=None):
     p = subprocess.Popen(command, stdin=subprocess.PIPE if isinstance(given, bytes) else given, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     said, late, left = tail(p.stderr), [], most
     timer = threading.Timer(timeout, lambda: (late.append(True), p.kill()))
+    timer.daemon = True  # (whoever ends meanwhile doesn't wait for it)
     timer.start()
     try:
         if p.stdin:

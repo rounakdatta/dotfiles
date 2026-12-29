@@ -382,8 +382,11 @@ class Spare:
 
     def aside(self, path):
         """Something else has this name now. What is here under it gets another one, and goes when its 30 days are over."""
-        new = f"{path}.was-{int(time.time())}"
-        os.replace(path, new)
+        at = int(time.time())
+        while os.path.lexists(f"{path}.was-{at}"):  # (back and forth within a second)
+            at += 1
+        new = f"{path}.was-{at}"
+        os.rename(path, new)
         old, new = (os.path.relpath(x, KEPT) for x in (path, new))
         for n in [n for n in self.has if n == old or n.startswith(f"{old}/")]:
             self.has[new + n[len(old):]] = self.has.pop(n)

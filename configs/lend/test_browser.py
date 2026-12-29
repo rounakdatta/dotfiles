@@ -1,5 +1,5 @@
 """python3 test_browser.py: a throwaway Chrome, lent. Work on pages works; nothing of this computer comes out."""
-import atexit, base64, hashlib, http.server, json, os, re, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time, types, urllib.request
+import atexit, base64, contextlib, hashlib, http.server, json, os, re, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time, types, urllib.request
 
 import browser, gate
 
@@ -562,10 +562,21 @@ if PART == "leaks":
         check(f"a call to this computer's own network, {how} to {host}: closed here, open in a plain browser", [p in came for p in ports] == [False, True], ports, came)
 
 if PART == "files":
+    going = []
+
     class Files(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             page = self.path == "/"
-            body = b"<a id=a href=/a>a</a> <a id=new target=_blank href=/new>b</a> <iframe name=f></iframe> <a id=inside target=f href=/inside>c</a> <a id=large href=/large>d</a>" if page else self.path.encode() * (1 << 18 if "large" in self.path else 1)
+            if self.path == "/endless":
+                self.send_response(200)
+                self.send_header("Content-Disposition", "attachment; filename=report.csv")
+                self.end_headers()
+                going.append(self)
+                with contextlib.suppress(OSError):
+                    while True:
+                        self.wfile.write(b"on " * 1000), time.sleep(.05)
+                return going.remove(self)
+            body = b"<a id=a href=/a>a</a> <a id=new target=_blank href=/new>b</a> <iframe name=f></iframe> <a id=inside target=f href=/inside>c</a> <a id=large href=/large>d</a> <a id=endless href=/endless>e</a>" if page else self.path.encode() * (1 << 18 if "large" in self.path else 1)
             self.send_response(200)
             self.send_header("Content-Type" if page else "Content-Disposition", "text/html" if page else "attachment; filename=report.csv")
             self.send_header("Content-Length", str(len(body)))
@@ -609,7 +620,7 @@ if PART == "files":
     for i, what in enumerate(("a", "new", "inside")):
         click(one, a, what)
         until(lambda: len(over()) == i + 1, 6)
-    check("what a click brings goes over: from the page, from a new tab, from a frame in it", over() == {"report.csv": "/a", "report (1).csv": "/new", "report (2).csv": "/inside"}, over(), refused)
+    check("what a click brings goes over: from the page, from a new tab, from a frame in it", until(lambda: over() == {"report.csv": "/a", "report (1).csv": "/new", "report (2).csv": "/inside"}, 6), over(), refused)
     check("  and my file of that name is as it was", until(lambda: here() == {"report.csv": "mine"}, 3), here())
     check("  nobody asked, so nobody hears; it is written down here", quiet(one, two) and sum("report" in x and "went to" in x for x in refused) == 3, refused, one.events[-3:])
 
@@ -634,7 +645,7 @@ if PART == "files":
     click(one, a, "a")
     start = time.time()
     quick = [one("Browser.getVersion") and time.time() - start for _ in range(5) if not time.sleep(.2)]
-    waits, said = not [e for e in one.events if e["params"].get("state") == "completed"], hears(one)
+    waits, said = not [e for e in one.events if e["method"] == "Browser.downloadProgress" and e["params"]["state"] == "completed"], hears(one)
     check("a file that takes its time: they hear of it once it is there, and the rest goes on", waits and quick[-1] < 1.9 and time.time() - start > 2 and over().get(said["params"]["guid"]) == "/a", waits, quick, said)
     check("  from its page too", hears(one, 2, "Page")["params"]["state"] == "completed", one.events[-3:])
     SLOW[0] = 0
@@ -644,12 +655,57 @@ if PART == "files":
     check("one that is too large ends, and is nowhere", said["params"]["state"] == "canceled" and until(lambda: len(here()) == 2, 4) and over() == before, said, here(), over())
     one("Browser.setDownloadBehavior", a, **where)
     [x.s.shutdown(socket.SHUT_RDWR) for x in (one, two)]
-    until(lambda: theirs.asked is None, 5)
+    saver = theirs.savers[PLAIN]
+    until(lambda: saver.asked is None, 5)
     three = Cdp(at)
     c = three("Target.attachToTarget", targetId=next(iter(listed(three))), flatten=True)["sessionId"]
     click(three, c, "a")
     check("who asked is gone: another one brings the next, to the usual place", until(lambda: len(over()) == len(before) + 1, 6) and quiet(three), over(), refused[-3:])
-    check("nothing is left of it here", until(lambda: not [x for x in os.listdir(T) if x.startswith("lent-")], 5) and len(here()) == 2, here(), os.listdir(T))
+
+    def left():
+        """What of theirs is still here. (Chrome fetches updates of its own as well, which nobody hears of.)"""
+        inside = []
+        for x in os.listdir(saver.folder.name):
+            with contextlib.suppress(FileNotFoundError), open(f"{saver.folder.name}/{x}", "rb") as f:
+                inside += [x] if f.read(1) in (b"", b"/", b"o") else []
+        return [x for x in here() if x not in ("report.csv", "report (1).csv")] + inside + going
+
+    check("nothing is left of it here", until(lambda: not left(), 5), left())
+    three.s.shutdown(socket.SHUT_RDWR)
+    browser.LARGE = 1 << 30
+
+    def endless(what, **asks):
+        """A file that never ends is on its way."""
+        c = Cdp(at)
+        s = c("Target.attachToTarget", targetId=next(iter(listed(c))), flatten=True)["sessionId"]
+        if asks:
+            c("Browser.setDownloadBehavior", s, **asks)
+        click(c, s, "endless")
+        check(f"{what} is on its way", until(lambda: len(left()) == 2, 6), left())
+        return c
+
+    before = over()
+    endless("one that was asked for", **where).s.shutdown(socket.SHUT_RDWR)
+    check("  they hang up: it ends, and is nowhere", until(lambda: not left(), 8) and over() == before, left(), over())
+    endless("one that nobody asked for").s.shutdown(socket.SHUT_RDWR)
+    check("  they hang up: it goes on", not until(lambda: not going, 2), left())
+    browser.LARGE = 100_000
+    check("  until it is too large", until(lambda: not left(), 8) and over() == before, left(), over())
+    four = Cdp(at)
+    c = four("Target.attachToTarget", targetId=next(iter(listed(four))), flatten=True)["sessionId"]
+    four("Runtime.evaluate", c, expression="setTimeout(() => document.getElementById('a').click(), 1500)", userGesture=True), four.s.shutdown(socket.SHUT_RDWR)
+    check("one that begins when they have hung up goes over all the same", until(lambda: len(over()) == len(before) + 1, 8) and until(lambda: not left(), 5), left(), over())
+
+    five, room, before, mine_only = endless("another one"), browser.room, over(), listed(mine_) - set(theirs)
+    browser.room = lambda: False
+    check("the disk here is nearly full: what they save ends", until(lambda: not left(), 8) and over() == before, left(), over())
+    theirs.tidy(PLAIN)
+    check("  and their tabs are closed, no others", until(lambda: listed(mine_) == mine_only, 5) and mine_only and not theirs.used, listed(mine_), mine_only)
+    click(mine_, m, "a")
+    check("  a chat here still saves what it wants", until(lambda: here().get("report (2).csv") == "/a", 6), here())
+    browser.room = room
+    chromes[1].terminate()
+    check("the browser ends, and our folder is gone", until(lambda: not os.path.exists(saver.folder.name), 15) and not saver.up, os.listdir(T))
 
 if PART == "tool":
     ab = shutil.which("agent-browser") or sys.exit("no agent-browser here")  # the tool our chats use

@@ -4,7 +4,8 @@
   lend run          keeps it up, and the notes on both sides the same (the agentfest image starts this)
   lend status       is it up, when were the notes last the same, which passwords were asked for
   lend ssh [CMD…]   a shell or one command over there
-  lend open         opens its disk, which is locked after every start; `run` does it by itself when it may (disk.py)
+  lend open         opens its disk, which is locked after every start; `run` does it by itself when it may. If somebody
+                    did something to that machine it says what, and `lend open --it-was-me NUMBER` accepts it (disk.py)
   lend spare        what is kept here of the work that exists only there; `lend spare restore DIR` brings it back (spare.py)
   lend personal 8h  lends the browser of that name for so long (30m, 8h, 2d), or takes it back (off)
   lend chrome …     Chrome; with the profile of a browser below it starts so that it may be lent (`lent-chrome`)
@@ -273,7 +274,7 @@ def start_chrome(args):
 
 def serve_browser(which, path, connection):
     b, tabs, starting, here = CONFIG["browsers"][which], browser.Tabs(f"{RUN}/tabs-{which}"), threading.Lock(), set()
-    profile, flags = profile_of(which), browser.flags(way_out(which))
+    profile, flags, say = profile_of(which), browser.flags(way_out(which)), lambda x: log(f"browser {which}:", x)
 
     def closed():
         until, sites = lent(which)
@@ -307,11 +308,11 @@ def serve_browser(which, path, connection):
                     raise PermissionError("home's disk is nearly full")
                 with starting:
                     port = started()
-                one = browser.Borrowed(self.request, port, tabs, connection.bring, connection.send, lambda x: log(f"browser {which}:", x), sites)
+                one = browser.Borrowed(self.request, port, tabs, connection.bring, connection.send, say, sites)
                 here.add(one)
                 one.serve()
             except Exception as e:
-                log(f"browser {which}:", e)
+                say(e)
                 with contextlib.suppress(OSError):
                     self.request.settimeout(5)
                     if not one:
@@ -330,11 +331,14 @@ def serve_browser(which, path, connection):
                         log("no longer lent:", which)
                         browser.close(profile)
                 if tabs.used and (port := browser.running(profile, [])):
+                    if not browser.room():
+                        say("home's disk is nearly full, so their tabs are closed")
+                    tabs.files(port, connection.send, say)  # (they may be from before I started)
                     tabs.tidy(port)
                 elif tabs.used:
                     tabs.forget()  # (that browser is gone, and they with it)
             except Exception as e:  # (whatever it is, the next round is due)
-                log(f"browser {which}:", type(e).__name__, e)
+                say(f"{type(e).__name__} {e}")
 
     gate.Gate(way_out(which), door, closed)
     listen(path, Relay)
@@ -421,7 +425,9 @@ class Connection:
         with contextlib.suppress(FileNotFoundError):  # (one that was killed left it, and no later one would get past it)
             os.remove(f"{RUN}/connection")
         self.missing = forwards()
-        with open(f"{RUN}/ssh.log", "w") as said:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(f"{RUN}/ssh.log")
+        with open(f"{RUN}/ssh.log", "a") as said:
             self.p = subprocess.Popen(["ssh", "-N", "-M", *self.options, self.to], stdin=subprocess.DEVNULL, stdout=said, stderr=said)
         end = time.time() + 20
         while self.up() and time.time() < end:
@@ -435,6 +441,8 @@ class Connection:
 
     def lends(self):
         """Puts up there what is not there yet. (A port may be held by the connection before this one, for half a minute.)"""
+        if os.path.getsize(f"{RUN}/ssh.log") > 1 << 20:  # (a line for each time that something here does not answer them)
+            os.truncate(f"{RUN}/ssh.log", 0)
         for there, here in list(self.missing):
             done = self.says("-O", "forward", "-R", f"{there}:{here}")
             if done.returncode:
@@ -479,9 +487,16 @@ class NotesThere:
         self.url = f"ssh://{connection.to}:{TO.rsplit(':', 1)[1]}"
         self.env = {**notes.ENV, "GIT_SSH_COMMAND": shlex.join(["ssh", *connection.options, "-o", "ControlMaster=no"])}
 
+    def end(self):
+        self.helper.kill()
+        with contextlib.suppress(BrokenPipeError):
+            self.helper.stdin.close()
+        self.helper.wait()
+
     def ask(self, *words):
         """Its folders and their newest commits, and in self.wrong what it could not do."""
         timer, out, self.wrong = threading.Timer(300, self.helper.kill), {}, []
+        timer.daemon = True
         timer.start()
         try:
             self.helper.stdin.write(" ".join(words).encode() + b"\n")
@@ -518,7 +533,7 @@ class NotesThere:
                 raise
             except (OSError, ValueError) as e:
                 wrong.append(f"{name}: {e}")
-        return wrong
+        return list(dict.fromkeys(wrong))
 
     def one(self, name, mine, there, both):
         here = mine.take()
@@ -526,12 +541,15 @@ class NotesThere:
         if here and here == self.same.get(name) and (not both or here == there):
             return wrong
         # (What the other side has may be anything, so no file that git makes of it gets larger than 128 MB.)
-        git = lambda *a: far.hear(["sh", "-c", 'ulimit -f 262144; exec "$@"', "sh", "git", "-C", mine.copy, *a], io.BytesIO(), 4096, 120, env=self.env)
+        git = lambda *a, f=None, most=4096: far.hear(["sh", "-c", 'ulimit -f 262144; exec "$@"', "sh", "git", "-C", mine.copy, *a], f or io.BytesIO(), most, 120, env=self.env)
         url = f"{self.url}{AWAY_KEPT}/notes/{name}/copy"
         if both and there:
             git("fetch", "-q", "--no-tags", url, "+refs/heads/main:refs/remotes/away")
+            sizes = io.BytesIO()
+            if git("ls-tree", "-r", "--format=%(objectsize)", "refs/remotes/away", f=sizes, most=1 << 16) == 1 << 16 or sum(int(x) for x in sizes.getvalue().split() if x.isdigit()) > 64 << 20:
+                raise ValueError("what the other side has there is too much for notes, so it stays there")
             here = mine.merge("refs/remotes/away")
-            wrong += [f"{name}: {x}" for x in mine.wrong]
+            wrong = [f"{name}: {x}" for x in mine.wrong]
         if not here:
             return wrong
         if not there:
@@ -639,29 +657,34 @@ def run():
         there, since = None, 0
         try:
             if connection.open():
-                since = time.time()
+                since, untold = time.time(), True
                 log("connected")
                 write_status(up=True, since=since, disk="open")
-                connection.lends(), connection.tell()
-                there = NotesThere(connection)
                 while connection.up():
-                    connection.lends() if connection.missing else None
+                    connection.lends()
+                    untold = untold and tend(connection.tell)
+                    write_status(trouble=connection.trouble or untold or "")
                     if spare.room():
                         round_()
-                        wrong = there.sync(mine)
+                        try:
+                            there = there or NotesThere(connection)
+                            wrong = there.sync(mine)
+                        except ConnectionError as e:  # its helper is gone, which is no reason to take the passwords away
+                            there.end()
+                            wrong, there = [f"there: {e}"], None
                         write_status(kept=time.time(), wrong=wrong, **({} if wrong else {"same": time.time()}))
                     else:  # nothing comes in, but what is here is kept
                         copies()
-                    write_status(trouble=connection.trouble)
                     look()
                     time.sleep(CONFIG["every"])
                 connection.trouble = "it hung up"
         except Exception as e:
             connection.trouble = f"{type(e).__name__}: {e}"
         finally:
-            for q in (there and there.helper, connection.p):
-                if q and q.poll() is None:
-                    q.terminate()
+            if there:
+                there.end()
+            if connection.up():
+                connection.p.terminate()
         if since:
             log("lost:", connection.trouble)
         write_status(up=False, trouble=connection.trouble, **({} if since or not its_disk else {"disk": tend(its_disk.open)}))
@@ -710,10 +733,11 @@ if __name__ == "__main__":
             sys.exit(str(e))
     elif what == "open" and (not more or more[0] == "--it-was-me" and more[1:] and more[1].isdigit()):
         os.makedirs(RUN, mode=0o700, exist_ok=True)
-        print(plain(tend(lambda: the_disk().open(*map(int, more[1:])))))
-    elif what == "spare" and (not more or more[0] == "restore" and len(more) == 2):
-        spare.restore(os.path.abspath(more[1])) if more else spare.show()
-    elif what == "ssh":
+        its_disk = the_disk() or sys.exit("this computer has no key of another one's disk")
+        print(plain(tend(lambda: its_disk.open(*map(int, more[1:]))) + its_disk.others()))
+    elif what == "spare" and (not more or more[0] == "restore" and len(more) in (2, 3)):
+        spare.restore(*map(os.path.abspath, more[1:])) if more else spare.show()
+    elif what == "ssh" and TO:
         os.execvp("ssh", Connection().command(*more))
     else:
         sys.exit(__doc__)

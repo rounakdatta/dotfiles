@@ -158,6 +158,35 @@ check("the work there is copied", soon(lambda: text(f"{HOME}/.claude/projects/-h
 said = soon(lambda: (x := json.load(urllib.request.urlopen(f"http://127.0.0.1:{STATUS}/", timeout=5)))["others"] == 1 and x["same"] and x["spared"] and x)
 check("the monitoring is told", said, status(), log())
 
+# What others did to the machine: `lend open` shows it, and takes a yes for just that.
+lend_ = lambda *a: subprocess.run([sys.executable, "-B", f"{HERE}/lend.py", *a], capture_output=True, text=True)
+said = lend_("open")
+check("`lend open` says what others did, and how to accept it", "2026-12-30 00:00:00 other: linode_rescue" in said.stdout and said.stdout.endswith("lend open --it-was-me 9\n"), said)
+said = lend_("status")
+check("and so does `lend status`", "other: linode_rescue" in said.stdout and "--it-was-me 9" in said.stdout and said.stdout.startswith("up since"), said)
+said = lend_("open", "--it-was-me")
+check("it takes no yes without the number", "lend open --it-was-me NUMBER" in said.stderr and json.loads(text(f"{KEPT}/disk.json"))["others"], said)
+said = lend_("open", "--it-was-me", "9")
+check("accepted", "rescue" not in said.stdout and json.loads(text(f"{KEPT}/disk.json"))["others"] == [], said)
+said = lend_("spare")
+check("`lend spare` says what is kept", "chats: 1 files" in said.stdout and "loose files: 1 files" in said.stdout, said)
+
+# The other side's helper for the notes breaks: that is said, and the passwords stay.
+since = status()["since"]
+os.rename(f"{T}/bin/lend-notes", f"{T}/bin/away"), write(f"{T}/bin/lend-notes", "#!/usr/bin/env bash\necho it is broken >&2; exit 1\n", 0o755)
+[os.kill(int(x), signal.SIGKILL) for x in subprocess.run(["pgrep", "-f", f"python3 -B {HERE}/notes.py"], capture_output=True, text=True).stdout.split() if f"HOME={THERE}" in text(f"/proc/{x}/environ")]
+check("a helper that is broken is said", soon(lambda: "it is broken" in str(status()["wrong"])), status(), log())
+check("and is no reason to hang up", password() and reaches() and status()["since"] == since and p.poll() is None, status(), log())
+os.replace(f"{T}/bin/away", f"{T}/bin/lend-notes"), write(f"{HOME}/{WORK}/healed.md", "x\n")
+check("until it works again", soon(lambda: text(f"{THERE}/{WORK}/healed.md") and status()["wrong"] == []) and status()["since"] == since, status(), log())
+
+# More than notes can be.
+folder = f"{THERE}/.claude/projects/{HOME.replace('/', '-')}-work-huge/memory"
+[write(f"{folder}/{i}.md", f"{i}" * 500_000) for i in range(10, 90)]
+check("too much for notes stays there", soon(lambda: "too much for notes" in str(status()["wrong"])) and not os.path.exists(f"{folder.replace(THERE, HOME)}/10.md") and password(), status(), log())
+shutil.rmtree(folder[:-7]), shutil.rmtree(f"{THERE}/.local/share/lend/notes/{folder.split('/')[-2]}")
+[shutil.rmtree(x, ignore_errors=True) for x in (f"{HOME}/.claude/projects/{folder.split('/')[-2]}", f"{KEPT}/notes/{folder.split('/')[-2]}")]
+
 # Both programs die at once, as when the pod is killed.
 master = subprocess.run(["pgrep", "-f", f"^ssh -N -M .*{RUN}/connection"], capture_output=True, text=True).stdout.split()
 p.kill(), [os.kill(int(x), signal.SIGKILL) for x in master], p.wait()

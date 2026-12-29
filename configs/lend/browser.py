@@ -15,6 +15,7 @@ relay, which reads every command:
 import contextlib, http.client, itertools, json, os, re, shutil, signal, socket, struct, tempfile, threading, time, urllib.parse
 
 import gate
+from spare import room
 
 # Whatever begins so works on a page. Of the next, only what is named: they also have cookies, and every version of Chrome learns more.
 ON_A_PAGE = set("Accessibility CSS Console DOM DOMSnapshot DOMStorage Debugger Emulation Fetch IO Input Inspector Log Overlay Performance Runtime".split())
@@ -49,7 +50,7 @@ SAVED = os.path.expanduser("~/Downloads")  # where this browser saves what a cli
 THERE = "Downloads", False, None  # and where that goes on the other side: folder, by its number?, session that hears of it
 AT_ONCE = 25  # tabs of theirs: each takes memory of this computer
 FORGOTTEN = 3 * 3600  # seconds without anybody there doing anything in a tab
-LARGE, FREE = 1 << 30, 5 << 30  # a file of theirs may have so much, and leaves so much of this computer's disk alone
+LARGE = 1 << 30  # a file of theirs may have so much
 
 
 # -- what the browser must have been started with ---------------------------------------------------
@@ -179,21 +180,30 @@ def click(mouse):
         raise PermissionError("the middle button brings in what was last marked here")
 
 
-def room():
-    return shutil.disk_usage(os.path.expanduser("~")).free > FREE
-
-
 def get(port, path, host="127.0.0.1"):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     c.request("GET", path, headers={"Host": host})
     return c.getresponse().read()
 
 
+def dial(port, path, key="bGVuZCBsZW5kIGxlbmQgbA=="):
+    """A connection to that browser: the socket, what can be read from it, and its first answer."""
+    s, head = socket.create_connection(("127.0.0.1", port), 10), b""
+    s.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n").encode())
+    f = s.makefile("rb")
+    while not head.endswith(b"\r\n\r\n") and (line := f.readline()):
+        head += line
+    s.settimeout(None)
+    return s, f, head
+
+
 def remember(some, key, value=True, most=5000):
     """In a dict that forgets its oldest."""
     some[key] = value
     if len(some) > most:
-        del some[next(iter(some))]
+        with contextlib.suppress(LookupError, RuntimeError):  # (somebody else may be at it too)
+            del some[next(iter(some))]
 
 
 def named(name):
@@ -223,7 +233,8 @@ class Tabs(set):
         with contextlib.suppress(FileNotFoundError, ValueError), open(file or os.devnull) as f:
             self.update(json.load(f))
         self.used = dict.fromkeys(self, time.time())  # tab -> when somebody there last did something in it
-        self.frames, self.files, self.asked = {}, {}, None  # the frames in them; file -> who takes it, and where to; the last who asked for one
+        self.frames = dict.fromkeys(self, True)  # every frame that is or was in one of them
+        self.making, self.savers = threading.Lock(), {}  # port of a browser -> who sees to its files
 
     def keep(self):
         with self.lock, contextlib.suppress(OSError):
@@ -233,7 +244,7 @@ class Tabs(set):
                 os.replace(f"{self.file}.new", self.file)
 
     def opened(self, target, kind="page"):
-        self.add(target)
+        self.add(target), remember(self.frames, target)
         if kind == "page":
             self.used[target] = time.time()
             self.keep()
@@ -247,25 +258,164 @@ class Tabs(set):
         self.clear(), self.used.clear(), self.keep()
 
     def tidy(self, port, one_more=False):
-        """Closes the forgotten ones, and forgets those that are closed. For `one_more` where there are many, the oldest that was left alone for ten minutes is enough."""
+        """Closes the forgotten ones, or all while the disk is nearly full (a page can fill it), and forgets those that are closed.
+        For `one_more` where there are many, the oldest that was left alone for ten minutes is enough."""
         ours = sorted(list(self.used.items()), key=lambda x: x[1])
         open_now = {t["id"] for t in json.loads(get(port, "/json/list"))} if ours else ()
         for target, when in ours:
             if target not in open_now:
                 self.gone(target)
-            elif time.time() - when > (600 if one_more and len(self.used) >= AT_ONCE else FORGOTTEN):
+            elif time.time() - when > (600 if one_more and len(self.used) >= AT_ONCE else FORGOTTEN) or not room():
                 get(port, f"/json/close/{target}")
                 self.gone(target)
 
-    def takes(self, file, who):
-        """Where to with this file, if it is `who` that takes it: every connection hears of every file. The one that asked for it does, or else the first."""
+    def files(self, port, send, log):
+        """Who sees to what they save in the browser at this port."""
+        with self.making:
+            self.savers = {p: x for p, x in self.savers.items() if x.up}
+            if port not in self.savers:
+                self.savers[port] = Files(port, self, send, log)
+            return self.savers[port]
+
+
+class Files:
+    """What their tabs save. A connection of our own hears of every file for as long as the browser runs, since a page can
+    also save one when nobody from the other side is there any more. `send(here, there, free)` brings a file over."""
+
+    def __init__(self, port, tabs, send, log):
+        self.tabs, self.send, self.log = tabs, send, log
+        self.lock, self.asking, self.setting = threading.Lock(), threading.Lock(), threading.Lock()
+        self.numbers, self.waiting = itertools.count(1), {}  # of our questions; those that somebody waits for
+        self.asked = None  # who wants the next file: the connection, where to, and when it said so
+        self.began, self.goes = {}, {}  # of each that is on its way: what Chrome said first; who asked for it, and where to
+        self.ended, self.pages = {}, {}  # of each: how it ended; the connections and sessions that hear of that on its page
+        self.browser, f, _ = dial(port, "/" + json.loads(get(port, "/json/version"))["webSocketDebuggerUrl"].split("/", 3)[3])
+        self.folder = tempfile.TemporaryDirectory(prefix="lent-", ignore_cleanup_errors=True)  # for what somebody asked for
+        self.up = True
+        threading.Thread(target=self.listen, args=(f,), daemon=True).start()
+        try:
+            self.saves()
+        except OSError:
+            self.browser.shutdown(socket.SHUT_RDWR)
+            raise
+
+    def ask(self, method, wait=False, **params):
+        number, answered = next(self.numbers), threading.Event()
+        if wait:
+            self.waiting[number] = answered
+        with self.asking:
+            self.browser.sendall(frame(1, json.dumps({"id": number, "method": method, "params": params}).encode(), masked=True))
+        if wait and not answered.wait(10):
+            raise ConnectionError("home's browser does not answer")
+
+    def saves(self):
+        """Where Chrome puts the next file: under its number in our folder, without asking anybody, while somebody waits for one, or as always."""
+        with self.setting:
+            how = {"behavior": "allowAndName", "downloadPath": self.folder.name} if self.asked else {"behavior": "default"}
+            self.ask("Browser.setDownloadBehavior", wait=True, eventsEnabled=True, **how)
+
+    def wants(self, who, where):
+        """The next one goes there. (A later one that nobody asked for goes to THERE again.)"""
         with self.lock:
-            if file not in self.files:
-                by, where, when = self.asked or (None, None, 0)
-                remember(self.files, file, (by, where) if time.time() - when < 60 else (who, THERE))
+            self.asked = who, where, time.time()
+        self.saves()
+
+    def leaves(self, who):
+        """It hung up, so nobody waits for what it asked for."""
+        with self.lock:
+            its, waits = [file for file, (by, _) in self.goes.items() if by is who], self.asked and self.asked[0] is who
+            self.asked = None if waits else self.asked
+        for file in its:
+            self.ask("Browser.cancelDownload", guid=file)
+        if waits:
+            self.saves()
+
+    def takes(self, file):
+        """Who asked for it, and where to. None: it is none of theirs, as far as we know by now. (A frame may be announced after its file.)"""
+        with self.lock:
+            if new := file not in self.goes and self.began[file]["params"]["frameId"] in self.tabs.frames:
+                by, where, when = self.asked or (None, THERE, 0)
+                self.goes[file] = (by, where) if time.time() - when < 60 else (None, THERE)
                 self.asked = None
-            by, where = self.files[file]
-            return where if by is who else None
+            goes = self.goes.get(file)
+        if new:
+            self.tells(goes, self.began[file])
+        return goes
+
+    def tells(self, goes, m):
+        by, (_, _, session) = goes
+        if by:
+            by.tell(m | ({"sessionId": session} if session else {}))
+
+    def listen(self, f):
+        carrying = []
+        try:
+            for kind, data in messages(f):
+                m = json.loads(data) if kind == 1 else {}
+                method, params, answered = m.get("method"), m.get("params", {}), self.waiting.pop(m.get("id"), None)
+                if answered:
+                    answered.set()
+                elif method == "Browser.downloadWillBegin":
+                    remember(self.began, params["guid"], m)
+                    self.takes(params["guid"])
+                elif method == "Browser.downloadProgress" and params["guid"] in self.began:
+                    if params["state"] != "inProgress":
+                        carrying = [t for t in carrying if t.is_alive()] + [threading.Thread(target=self.ends, args=(m,), daemon=True)]
+                        carrying[-1].start()
+                        continue
+                    goes = self.takes(params["guid"])
+                    if goes and max(params["totalBytes"], params["receivedBytes"]) > LARGE or not room() and (goes or self.tabs.used):  # (it may be theirs)
+                        self.ask("Browser.cancelDownload", guid=params["guid"])
+                    if goes:
+                        self.tells(goes, m)
+        except OSError:
+            pass
+        finally:
+            self.up = False
+            self.browser.close()
+            for thread in carrying:
+                thread.join()
+            self.folder.cleanup()
+
+    def ends(self, m):
+        """Chrome is done with it. One of theirs goes over, and is not here any more. Only then do they hear of it."""
+        params, file, end = m["params"], m["params"]["guid"], time.time() + 2
+        here, name = params.pop("filePath", None), named(self.began[file]["params"]["suggestedFilename"])
+        while not (goes := self.takes(file)) and time.time() < end:
+            time.sleep(.1)
+        if goes:
+            by, (folder, by_number, _) = goes
+            if by:
+                with contextlib.suppress(OSError):  # (the browser may be gone)
+                    self.saves()
+            try:
+                if params["state"] != "completed" or os.path.getsize(here) > LARGE:
+                    raise ValueError("it was stopped, or is too large" if room() else "home's disk is nearly full")
+                params["filePath"] = self.send(here, f"{folder}/{file if by_number else name}", not by)
+                self.log(f"{name} went to {params['filePath']} there")
+            except Exception as e:
+                self.log(f"{name} did not go over: {e}")
+                params["state"] = "canceled"
+            finally:
+                with contextlib.suppress(OSError, TypeError):
+                    os.remove(here)
+            self.tells(goes, m)
+        elif here and os.path.dirname(here) == self.folder.name:  # a chat here saved it while they waited for one
+            shutil.move(here, free(SAVED, name))
+        with self.lock:
+            end = {k: v for k, v in params.items() if k != "filePath"}
+            remember(self.ended, file, end)
+            pages = self.pages.pop(file, [])
+            self.began.pop(file, None), self.goes.pop(file, None)
+        for who, session in pages:
+            who.tell({"method": "Page.downloadProgress", "params": end, "sessionId": session})
+
+    def end(self, file, who, session):
+        """How it ended, for one who hears of it on its page. None: it is not there yet, and they hear of it later."""
+        with self.lock:
+            if file not in self.ended:
+                remember(self.pages, file, [*self.pages.get(file, []), (who, session)])
+            return self.ended.get(file)
 
 
 class Borrowed:
@@ -279,8 +429,7 @@ class Borrowed:
         self.sessions, self.shown, self.mine = {}, {}, set()  # session -> its target; target, of anybody -> do we lend what it shows; those that are theirs
         self.waiting, self.opening, self.held = {}, set(), []  # the questions that went on; of these, those for new tabs; what waits for their answer
         self.watches, self.paused = False, {}  # does the other side want to hear of its tabs; the requests that wait for its word
-        self.loads, self.pages, self.carrying = {}, {}, []  # file -> its name, and where to if it goes over; file -> the sessions that hear of it
-        self.brought = self.saves_to = None  # folders here: what was fetched to upload; what Chrome saves when a file was asked for
+        self.brought = None  # a folder here, for what was fetched to upload
 
     def serve(self):
         self.client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("ll", 60, 0))  # (who doesn't listen any more is gone)
@@ -300,18 +449,12 @@ class Borrowed:
         self.client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
 
     def relay(self, f, path, headers):
-        self.browser = socket.create_connection(("127.0.0.1", self.port), 10)
-        self.browser.settimeout(None)
-        self.browser.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                              f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {headers['sec-websocket-key']}\r\n\r\n").encode())
-        g = self.browser.makefile("rb")
-        while (line := g.readline()) not in (b"\r\n", b""):
-            self.client.sendall(line)
-        self.client.sendall(b"\r\n")
+        self.files = self.tabs.files(self.port, self.send, self.log)
+        self.browser, g, head = dial(self.port, path, headers["sec-websocket-key"])
+        self.client.sendall(head)
         back = threading.Thread(target=self.answers, args=(g,), daemon=True)
         back.start()
-        try:
-            self.saves()  # We hear of every file and every tab ourselves, whatever the other side wants to hear.
+        try:  # (we hear of every tab ourselves, whatever the other side wants to hear)
             self.ask({"id": OURS + 1, "method": "Target.setDiscoverTargets", "params": {"discover": True}})
             if self.ready.wait(20):
                 self.questions(f)
@@ -319,12 +462,11 @@ class Borrowed:
             self.log(e) if isinstance(e, ValueError) else None
         finally:
             self.hang_up()
-            for thread in (back, *self.carrying):
-                thread.join()
-            if (self.tabs.asked or [None])[0] is self:
-                self.tabs.asked = None
-            for folder in filter(None, (self.brought, self.saves_to)):
-                shutil.rmtree(folder, ignore_errors=True)
+            back.join()
+            with contextlib.suppress(OSError):  # (the browser may be gone)
+                self.files.leaves(self)
+            if self.brought:
+                shutil.rmtree(self.brought, ignore_errors=True)
 
     def hang_up(self):
         for s in filter(None, (self.browser, self.client)):
@@ -335,19 +477,18 @@ class Borrowed:
         with self.asking:
             self.browser.sendall(frame(1, json.dumps(question).encode(), masked=True))
 
-    def tell(self, answer):
-        with self.lock:
-            self.client.sendall(frame(1, answer if isinstance(answer, bytes) else json.dumps(answer).encode()))
+    def tell(self, answer, kind=1):
+        """(If nobody is there any more, it hangs up. Whoever tells them something goes on.)"""
+        with self.lock, contextlib.suppress(OSError):
+            try:
+                self.client.sendall(frame(kind, answer if isinstance(answer, bytes) else json.dumps(answer).encode()))
+            except OSError:
+                self.client.shutdown(socket.SHUT_RDWR)
 
     def once(self, said):
         if said not in self.told and len(self.told) < 100:
             self.told.add(said)
             self.log(said)
-
-    def saves(self, folder=None):
-        """Where Chrome puts the next files: under a number in that folder without asking anybody, or as always. It says so either way."""
-        how = {"behavior": "allowAndName", "downloadPath": folder} if folder else {"behavior": "default"}
-        self.ask({"id": OURS, "method": "Browser.setDownloadBehavior", "params": how | {"eventsEnabled": True}})
 
     def questions(self, f):
         for kind, data in messages(f, 1 << 24):
@@ -371,6 +512,8 @@ class Borrowed:
                 continue
             self.waiting[q["id"]] = q["method"], q.get("sessionId"), q["params"].get("requestId")
             self.ask(q)  # written anew: what was read here is what the browser gets
+            if q["method"] == "Page.enable":  # (from now on a new frame announces itself. This is about those from before)
+                self.ask({"id": OURS + 2, "sessionId": q["sessionId"], "method": "Page.getFrameTree"})
 
     def allows(self, q):
         """True: goes on, as it now is. False: nothing is done, and the other side hears that it was."""
@@ -425,11 +568,9 @@ class Borrowed:
             params["files"] = [self.fetch(x) for x in params["files"]]
         elif method == "Input.dispatchDragEvent" and params.get("data", {}).get("files"):
             params["data"]["files"] = [self.fetch(x) for x in params["data"]["files"]]
-        elif method == "Browser.setDownloadBehavior":  # one file goes where they say. A later one that nobody asked for goes to THERE again
+        elif method == "Browser.setDownloadBehavior":
             if folder := params.get("downloadPath"):
-                self.saves_to = self.saves_to or tempfile.mkdtemp(prefix="lent-")
-                self.tabs.asked = self, (str(folder), params.get("behavior") == "allowAndName", session), time.time()
-                self.saves(self.saves_to)
+                self.files.wants(self, (str(folder), params.get("behavior") == "allowAndName", session))
             return False
         return True
 
@@ -451,8 +592,7 @@ class Borrowed:
         try:
             for kind, data in messages(g):
                 if kind != 1:
-                    with self.lock:
-                        self.client.sendall(frame(kind, data))
+                    self.tell(data, kind)
                     continue
                 try:
                     heard = self.looks(data)
@@ -491,7 +631,7 @@ class Borrowed:
             return self.happened(method, session, data)
         if tab is None:
             self.held += [data] if self.opening else []
-        elif domain == "Fetch" or method in ("Page.frameAttached", "Page.frameDetached", "Page.downloadWillBegin", "Page.downloadProgress"):
+        elif domain == "Fetch" or method in ("Page.frameAttached", "Page.downloadWillBegin", "Page.downloadProgress"):
             return self.happened(method, session, data)
         elif method in MOVES or self.shown.get(tab) and method not in COOKIES:
             return [data]
@@ -543,7 +683,7 @@ class Borrowed:
                 return []
             if attached:
                 self.sessions[params["sessionId"]] = params["targetInfo"]["targetId"]
-                if params["targetInfo"]["type"] in ("page", "iframe"):  # (later frames announce themselves)
+                if params["targetInfo"]["type"] in ("page", "iframe"):
                     self.ask({"id": OURS + 2, "sessionId": params["sessionId"], "method": "Page.getFrameTree"})
             return [m] if attached or self.watches else []
         if method == "Target.detachedFromTarget":
@@ -565,62 +705,10 @@ class Borrowed:
             params["request"]["headers"] = {k: v for k, v in params["request"]["headers"].items() if k.lower() != "cookie"}
             remember(self.paused, (session, params["requestId"]))
             return [m]
-        if method in ("Page.frameAttached", "Page.frameDetached"):
-            if method == "Page.frameAttached":
-                remember(self.tabs.frames, params["frameId"])
-            elif params.get("reason") != "swap":
-                self.tabs.frames.pop(params["frameId"], None)
-            return [m] if method in MOVES or self.shown.get(self.sessions[session]) else []
-        return self.saved(method, session, m)
-
-    def saved(self, method, session, m):
-        """A file comes. Chrome says so to every connection, and to the session of its page as well."""
-        file, params = m["params"]["guid"], m["params"]
-        name, where = self.loads.get(file, (None, None))
-        over, here = params.get("state", "inProgress") != "inProgress", params.get("filePath")
-        if method == "Page.downloadWillBegin":
-            self.pages.setdefault(file, []).append(session)
-        elif method == "Page.downloadProgress":
-            return [] if over and where else [m]  # (it is over once it is there)
-        elif method == "Browser.downloadWillBegin":
-            frame_ = params["frameId"]
-            where = self.tabs.takes(file, self) if frame_ in self.tabs or frame_ in self.tabs.frames else None
-            remember(self.loads, file, (named(params["suggestedFilename"]), where))
-        elif method != "Browser.downloadProgress" or not name:
-            return []
-        elif over and where:
-            self.saves() if where is not THERE else None  # as before
-            self.carrying = [t for t in self.carrying if t.is_alive()] + [threading.Thread(target=self.carry, args=(m, name, where, here), daemon=True)]
-            self.carrying[-1].start()
-            return []
-        elif over:
-            if here and os.path.dirname(here) == self.saves_to:  # a chat here saved this one meanwhile, and it is under a number now
-                threading.Thread(target=shutil.move, args=(here, free(SAVED, name)), daemon=True).start()
-            self.pages.pop(file, None)
-        elif where and (max(params["totalBytes"], params["receivedBytes"]) > LARGE or not room()):
-            self.once(f"no room for {name}")
-            self.ask({"id": OURS, "method": "Browser.cancelDownload", "params": {"guid": file}})
-        if method.startswith("Page."):
-            return [m]
-        return [m | ({"sessionId": where[2]} if where[2] else {})] if where and where is not THERE else []
-
-    def carry(self, m, name, where, here):
-        """A file of theirs is here: it goes over, and is not here any more. Only then do they hear of it."""
-        params, (folder, by_number, session) = m["params"], where
-        if params["state"] == "completed":
-            try:
-                if os.path.getsize(here) > LARGE:
-                    raise ValueError("too large")
-                params["filePath"] = self.send(here, f"{folder}/{params['guid'] if by_number else name}", where is THERE)
-                self.log(f"{name} went to {params['filePath']} there")
-            except Exception as e:
-                self.log(f"{name} did not go over: {e}")
-                params["state"] = "canceled"
-            finally:
-                with contextlib.suppress(OSError, TypeError):
-                    os.remove(here)
-        with contextlib.suppress(OSError):
-            if where is not THERE:
-                self.tell(m | ({"sessionId": session} if session else {}))
-            for page in self.pages.pop(params["guid"], []):
-                self.tell({"method": "Page.downloadProgress", "params": {k: v for k, v in params.items() if k != "filePath"}, "sessionId": page})
+        if method in ("Page.frameAttached", "Page.downloadWillBegin"):
+            remember(self.tabs.frames, params["frameId"])
+            return [m] if method == "Page.downloadWillBegin" or self.shown.get(self.sessions[session]) else []
+        if method == "Page.downloadProgress":  # (it is over once it is there)
+            end = self.files.end(params["guid"], self, session) if params["state"] != "inProgress" else params
+            return [m | {"params": end}] if end else []
+        return []

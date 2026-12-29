@@ -134,6 +134,8 @@ listed = open(f"{HOME}/{K}/{spare.MADE}/work%2Fmerged.json").read()
 check("no password in a remote's address, but its user where that isn't one", "SECRET" not in listed and "https://127.0.0.1:1/fork.git" in listed and "ssh://git@127.0.0.1:1/x.git" in listed, listed)
 check("a file that can be run", os.access(f"{HOME}/{K}/.cache/claude-ptc/run.sh", os.X_OK) and not os.access(f"{HOME}/{K}/work/notes.txt", os.X_OK))
 
+clock, second = time.time, time.time()
+time.time = lambda: second  # (all of it within one second, as on a fast computer)
 sh("mv notes.txt n && mkdir notes.txt && mv n notes.txt/inside && rm -r plans/a && echo file > plans/a", f"{THERE}/work")
 kept.fetch()
 check("a folder where a file was, and the reverse", home(f"{K}/work/notes.txt/inside") == "loose" and home(f"{K}/work/plans/a") == "file\n" and not kept.trouble, *kept.trouble)
@@ -141,6 +143,9 @@ sh("mv notes.txt/inside n && rmdir notes.txt && mv n notes.txt && rm plans/a && 
 os.remove(f"{HOME}/{K}/.cache/claude-ptc/run.sh")
 kept.fetch()
 check("back again, with what was lost here", home(f"{K}/work/notes.txt") == "loose" and home(f"{K}/work/plans/a/b.md") and home(f"{K}/.cache/claude-ptc/run.sh") and not kept.trouble, *kept.trouble)
+check("each time what was here is only put aside", [home(x) for x in sorted(glob.glob(f"{K}/work/notes.txt.was-*", root_dir=HOME))] == ["loose", None]
+      and [home(f"{x}/inside") for x in sorted(glob.glob(f"{K}/work/notes.txt.was-*", root_dir=HOME))] == [None, "loose"], os.listdir(f"{HOME}/{K}/work"))
+time.time = clock
 
 def meanwhile(command, *rest, **more):
     """A file is deleted there between the list and its turn."""
