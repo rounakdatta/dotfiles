@@ -4,6 +4,7 @@
   lend run          keeps it up, and the notes on both sides the same (the agentfest image starts this)
   lend status       is it up, when were the notes last the same, which passwords were asked for
   lend ssh [CMD…]   a shell or one command over there
+  lend chrome …     Chrome, so that it may be lent (`lent-chrome`, which starts the browsers below)
 
 For as long as it stands, the other one has (borrow.py is its side):
   - passwords, one at a time and by name. Never those listed in the entry lend/never, nor more than so
@@ -375,6 +376,8 @@ if __name__ == "__main__":
         run()
     elif what == "status":
         status()
+    elif what == "chrome":
+        os.execvp("google-chrome-stable", ["google-chrome-stable", *(browser.flags(door()) if TO else []), *sys.argv[2:]])
     elif what == "ssh":
         c = Connection()
         os.execvp("ssh", c.command(*sys.argv[2:]))

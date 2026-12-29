@@ -1,0 +1,49 @@
+{ lib, ... }:
+
+# The work computer: festie, on a machine that belongs to someone else. It has
+# the same tools, skills and notes, and nothing that opens a door at home.
+# Passwords and signed-in browsers stay there; home lends them while it is
+# connected (configs/lend), and this computer cannot call home by itself.
+
+{
+  programs = {
+    borrow.enable = true;
+    lend.enable = lib.mkForce false;
+
+    # Its own keys, which open nothing else: one signs commits, one reads and
+    # writes agent-smith. GitHub itself is `gh auth login`, once.
+    git = {
+      signing = {
+        format = lib.mkForce "ssh";
+        key = lib.mkForce "~/.ssh/signing";
+      };
+      settings = {
+        url = lib.mkForce { "https://github.com/".insteadOf = "git@github.com:"; };
+        credential."https://github.com".helper = "!gh auth git-credential";
+      };
+    };
+    ssh.settings."agent-smith" = {
+      HostName = "github.com";
+      User = "git";
+      IdentityFile = "~/.ssh/agent-smith";
+      IdentitiesOnly = true;
+    };
+    claude-skills.privateRepo.url = lib.mkForce "git@agent-smith:rounakdatta/agent-smith.git";
+
+    # It has room for its own heavy commands, and work stays on it.
+    offload.enable = lib.mkForce false;
+
+    # There is no keyring here to look after.
+    festie-doctor.enable = lib.mkForce false;
+
+    paseo = {
+      projects = lib.mkForce { work = "/home/rounak/work"; };
+      # Reminders come from home, once.
+      plugins.hopkins.enable = lib.mkForce false;
+      # Between home's runs: both sign in through the same browser.
+      schedules.lyric-mic-doctor-refresh.cron = lib.mkForce "30 1,9,17 * * *";
+    };
+  };
+
+  home.file.".claude/rules/this-computer.md".source = ./rule.md;
+}

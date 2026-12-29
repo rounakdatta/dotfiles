@@ -1,0 +1,13 @@
+# This computer
+
+This is Rounak's work computer: a machine of its own, for work only. Another one, home, keeps everything private. Home connects to this one, never the reverse, and lends it these things for as long as it is connected:
+
+- **Passwords:** `pass show NAME` as always. Home answers one entry at a time and writes it down. Some it never lends, and an entry that exists is only changed there. If it refuses one, ask Rounak; don't look for a way round.
+- **Browsers that are signed in at home:** use the browser skill as always. What Rounak signs in to there works here. Uploads and downloads work too. Cookies, `file:` pages and local addresses don't: to look at something on this computer, start a browser of your own.
+- **A sign-in that ends on `http://127.0.0.1:…`** is waiting for a program here, and the browser is at home. Take that address from the tab and `curl` it here.
+- **Private sites and services** answer at their usual addresses.
+- **Notes** (`~/.claude/projects/*/memory`) are the same on both within a minute. Write them as always.
+
+"Home is not connected" passes by itself, usually within a minute. Work that needs none of this goes on.
+
+What exists only here is gone if the machine goes, so push your branches. Don't put anything private on it.

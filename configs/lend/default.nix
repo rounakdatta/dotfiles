@@ -1,0 +1,57 @@
+{ config, lib, pkgs, ... }:
+
+# Two computers, one of which is not trusted with everything: home keeps what is
+# private and lends it to the other one, over a connection only home opens.
+# lend.py says what and how. programs.lend is home's side, programs.borrow the
+# other one's.
+
+let
+  cfg = config.programs.lend;
+
+  lend = pkgs.runCommand "lend" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+    install -m 644 -Dt $out/lib/lend ${./.}/{lend,browser,notes}.py
+    makeWrapper ${pkgs.python3}/bin/python3 $out/bin/lend --add-flags "-B $out/lib/lend/lend.py" \
+      --prefix PATH : ${lib.makeBinPath [ config.programs.password-store.package pkgs.git pkgs.openssh ]}
+    makeWrapper $out/bin/lend $out/bin/lent-chrome --add-flags chrome
+  '';
+
+  borrow = pkgs.runCommand "borrow" { buildInputs = [ pkgs.python3 ]; } ''
+    install -D ${./borrow.py} $out/bin/pass
+    install -D ${./borrow.py} $out/bin/gopass
+    install -D ${./notes.py} $out/bin/lend-notes
+    patchShebangs $out/bin
+  '';
+in
+{
+  options.programs = {
+    lend = {
+      enable = lib.mkEnableOption "lending this computer's passwords and browsers to another one of mine";
+
+      browsers = lib.mkOption {
+        default = { };
+        description = "The browsers it lends.";
+        type = lib.types.attrsOf (lib.types.submodule {
+          options = {
+            profile = lib.mkOption { type = lib.types.str; description = "Its profile folder."; };
+            start = lib.mkOption { type = lib.types.str; description = "A command that starts it, through lent-chrome."; };
+          };
+        });
+      };
+    };
+
+    borrow.enable = lib.mkEnableOption "the passwords of the computer that calls this one, instead of a store here";
+  };
+
+  config = lib.mkMerge [
+    (lib.mkIf cfg.enable {
+      home.packages = [ lend ];
+      xdg.configFile."lend.json".text = builtins.toJSON { inherit (cfg) browsers; };
+    })
+
+    (lib.mkIf config.programs.borrow.enable {
+      # In place of the real ones, wherever the profile brings them in.
+      programs.password-store.package = lib.mkForce (lib.hiPrio borrow);
+      home.activation.passwordStore = lib.mkForce (lib.hm.dag.entryAnywhere "");
+    })
+  ];
+}

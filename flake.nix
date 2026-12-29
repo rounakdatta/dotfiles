@@ -102,12 +102,18 @@
           extraSpecialArgs = { inherit user inputs self; };
           modules = [ ./hosts/festie/home.nix ];
         };
+
+        # The same on a machine for work only, which keeps nothing of mine.
+        puffin = self.homeConfigurations.festie.extendModules {
+          modules = [ ./hosts/puffin/home.nix ];
+        };
       };
 
       checks = {
         x86_64-linux = {
           nixos = self.nixosConfigurations.ninezeroes.config.system.build.toplevel;
           festie = self.homeConfigurations.festie.activationPackage;
+          puffin = self.homeConfigurations.puffin.activationPackage;
         };
         aarch64-darwin = {
           darwin = self.darwinConfigurations.trueswiftie.system;

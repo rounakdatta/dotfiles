@@ -513,6 +513,26 @@ in
       keepHere = [ "~/work" ];
     };
 
+    # What the work computer (hosts/puffin) gets from this one, for as long as
+    # this one is connected to it. Nobody is called until homelab.setup says whom.
+    lend = {
+      enable = true;
+      browsers =
+        let
+          ab = "~/personal/agent-smith/lyric-automate-mic-doctor-refresh/scripts/ab tab list";
+        in
+        {
+          personal = {
+            profile = "~/.google-personal-profile";
+            start = "AGENT_BROWSER_SESSION=google-personal MIC_AUTH_PROFILE=~/.google-personal-profile MIC_AUTH_STATE=~/.cache/google-personal-auth ${ab}";
+          };
+          work = {
+            profile = "~/.mic-auth-profile";
+            start = ab;
+          };
+        };
+    };
+
     # The PAT-over-HTTPS path is not deterministic on a container that boots
     # with a locked GPG key — see the option's description in configs/git. The
     # mounted SSH key needs no passphrase, so git uses that instead.

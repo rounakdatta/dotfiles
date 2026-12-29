@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Keeps folders of notes the same on two computers while agents write in them on both.
 
 Agents write in the live folder. Git never does: it works on a copy beside it, and a merged note goes

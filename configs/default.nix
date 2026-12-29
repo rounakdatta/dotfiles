@@ -17,6 +17,7 @@
     ./paseo
     ./festie-doctor
     ./offload
+    ./lend
     ./go
     ./cargo
     ./mic
