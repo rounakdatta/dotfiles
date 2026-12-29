@@ -481,6 +481,12 @@ if PART == "asked":
     lend.lend_browser("mine", "8h"), lend.lend_browser("mine", "off")
     check("taken back", "503" in knock() and browser.process(f"{T}/asked")[0] is None and "no." in lend.how_it_is_lent("mine"))
     lend.lend_browser("mine", "8h")
+    up = "webSocketDebuggerUrl" in knock() and browser.walls(f"{T}/asked")
+    with open(f"{T}/run/tabs-mine", "w") as f:
+        json.dump(["a tab of theirs"], f)
+    with contextlib.suppress(OSError):  # (the gate of the first one is still there)
+        lend.serve_browser("mine", f"{T}/again.sock", None)
+    check("`lend run` was killed while they had tabs open, and starts again: the browser starts anew", up and browser.process(f"{T}/asked")[0] is None and json.load(open(f"{T}/run/tabs-mine")) == [], up)
     lend.CONFIG["browsers"]["mine"]["start"] = start_.replace(f"{sys.executable} -B {os.path.abspath('lend.py')} chrome", shutil.which("google-chrome-stable") or "google-chrome")
     said = knock()
     check("what starts it without walls: it is not lent, and that is said", "503" in said and "may be lent" in said and browser.walls(f"{T}/asked") == [], said)
@@ -703,6 +709,8 @@ if PART == "files":
     check("  and their tabs are closed, no others", until(lambda: listed(mine_) == mine_only, 5) and mine_only and not theirs.used, listed(mine_), mine_only)
     click(mine_, m, "a")
     check("  a chat here still saves what it wants", until(lambda: here().get("report (2).csv") == "/a", 6), here())
+    click(mine_, m, "endless")
+    check("  whatever it is", until(lambda: going, 6) and not until(lambda: not going, 2), going)
     browser.room = room
     chromes[1].terminate()
     check("the browser ends, and our folder is gone", until(lambda: not os.path.exists(saver.folder.name), 15) and not saver.up, os.listdir(T))

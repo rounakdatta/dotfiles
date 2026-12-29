@@ -24,7 +24,7 @@ return, because the chats here do what their notes say.
 Without LEND_TO there is nobody to lend to; `lend run` then only keeps the copies of the notes, which
 the nightly backup takes along.
 """
-import collections, contextlib, fcntl, fnmatch, glob, http.server, io, json, os, re, shlex, shutil, signal, socket, socketserver, subprocess, sys, threading, time
+import collections, contextlib, fcntl, fnmatch, glob, http.server, io, json, os, re, shlex, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time
 
 import browser, disk, far, gate, notes, spare
 
@@ -276,6 +276,11 @@ def serve_browser(which, path, connection):
     b, tabs, starting, here = CONFIG["browsers"][which], browser.Tabs(f"{RUN}/tabs-{which}"), threading.Lock(), set()
     profile, flags, say = profile_of(which), browser.flags(way_out(which)), lambda x: log(f"browser {which}:", x)
 
+    if tabs.used and browser.walls(profile):  # Chrome doesn't say what it is saving to somebody who comes later, so nobody would see to that
+        say("it has tabs of theirs from before I started, so it starts anew")
+        tend(lambda: browser.close(profile))
+        tabs.forget()
+
     def closed():
         until, sites = lent(which)
         if time.time() > until:
@@ -333,7 +338,7 @@ def serve_browser(which, path, connection):
                 if tabs.used and (port := browser.running(profile, [])):
                     if not browser.room():
                         say("home's disk is nearly full, so their tabs are closed")
-                    tabs.files(port, connection.send, say)  # (they may be from before I started)
+                    tabs.files(port, connection.send, say)  # (somebody has to see to what they save)
                     tabs.tidy(port)
                 elif tabs.used:
                     tabs.forget()  # (that browser is gone, and they with it)
@@ -617,6 +622,8 @@ def run():
     only = open(f"{RUN}/lock", "w")
     fcntl.flock(only, fcntl.LOCK_EX)  # one at a time; the next waits for its turn
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    tempfile.tempdir = f"{RUN}/files"  # (what passes through. One that was killed leaves it here)
+    shutil.rmtree(tempfile.tempdir, ignore_errors=True), os.makedirs(tempfile.tempdir, exist_ok=True)
     began, mine, wait, looked = made_of(), {}, 2, 0
 
     def round_():

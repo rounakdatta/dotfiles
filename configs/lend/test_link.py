@@ -191,8 +191,10 @@ shutil.rmtree(folder[:-7]), shutil.rmtree(f"{THERE}/.local/share/lend/notes/{fol
 master = subprocess.run(["pgrep", "-f", f"^ssh -N -M .*{RUN}/connection"], capture_output=True, text=True).stdout.split()
 p.kill(), [os.kill(int(x), signal.SIGKILL) for x in master], p.wait()
 check("a hard kill leaves its socket", master and os.path.exists(f"{RUN}/connection"), master)
+write(f"{RUN}/files/lent-1/half-a-file", "x")
 p = run()
 check("and the next one connects all the same", soon(lambda: password() and reaches()), log())
+check("without what passed through the last one", os.listdir(f"{RUN}/files") == [], os.listdir(f"{RUN}/files"))
 
 # The connection goes: home goes on by itself, and still reads the provider's log.
 os.killpg(door.pid, signal.SIGKILL), door.wait()

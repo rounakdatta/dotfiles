@@ -224,8 +224,8 @@ def free(folder, name):
 
 
 class Tabs(set):
-    """What the other side opened in one browser, over all its connections. The tabs are kept in a file:
-    after `lend run` starts again they are still its own, and are closed when they are forgotten."""
+    """What the other side opened in one browser, over all its connections. The tabs are kept in a file, so that
+    `lend run` knows of them when it starts again."""
 
     def __init__(self, file=None):
         super().__init__()

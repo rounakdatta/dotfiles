@@ -49,7 +49,7 @@ def receive(command, f, most, timeout=60):
 def looks(folder):
     """Everything about a checkout that somebody who works in it would miss."""
     return sh("git status --porcelain=v1 -b --untracked-files=all; git diff HEAD 2>/dev/null; git symbolic-ref -q HEAD; git rev-parse -q --verify HEAD; "
-              "git for-each-ref --format='%(refname) %(objectname)' refs/heads; git stash list --format=%H; ls -A; true", folder)
+              "git for-each-ref --format='%(refname) %(objectname)' refs/heads; git stash list --format='%H %gs'; ls -A; true", folder)
 
 
 # -- there: every kind of work that no remote has ---------------------------------------------------
@@ -57,7 +57,7 @@ sh(f"git init -q --bare {HUB}/app.git && git init -q --bare {HUB}/clean.git && m
 sh(f"git clone -q {HUB}/app.git app 2>/dev/null; cd app && echo one > a && echo '*.log' > .gitignore && git add . && git commit -qm one && git push -q origin main", f"{THERE}/work")
 app = f"{THERE}/work/app"
 sh("git checkout -qb feature && echo two > b && git add . && git commit -qm two", app)  # a commit that was never pushed
-sh("echo stashed >> a && git stash -q && echo again >> b && git stash -q", app)
+sh("echo stashed >> a && git stash push -qm 'a name of its own' && echo again >> b && git stash -q", app)
 sh("echo changed >> a && rm b && echo staged > c && git add c && echo new > 'n e w' && ln -s a link && echo noise > x.log && mkdir -p deep/er && echo d > deep/er/d", app)
 sh(f"git worktree add -q -b other {THERE}/elsewhere/tree main && echo w >> {THERE}/elsewhere/tree/a", app)
 sh("git worktree add -q --detach ../loose-head main && cd ../loose-head && echo h > h && git add h && git commit -qm 'on no branch'", app)

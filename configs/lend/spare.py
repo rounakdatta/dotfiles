@@ -525,7 +525,7 @@ def again(about, kept, to):
             [tries(first, "config", f"branch.{branch}.{word}", x[word]) for word in ("remote", "merge")]
     stashes = git_(first, "for-each-ref", "--format=%(refname)", "refs/stashes").split()
     for ref in sorted(stashes, key=lambda x: -int(x.rsplit("/", 1)[1])):
-        tries(first, "stash", "store", "-m", f"stash {ref.rsplit('/', 1)[1]}", commit(first, ref))
+        tries(first, "stash", "store", "-m", git_(first, "log", "-1", "--format=%s", ref).strip(), commit(first, ref))
     for c in about["checkouts"]:
         path, head, branch = inside(c["path"]), c["head"] and commit(first, fits(ID, c["head"])), c["branch"] and fits(NAME, c["branch"])
         is_now = c["now"] and (commit(first, fits(ID, c["now"])) or commit(first, ref_of(c["path"])))
