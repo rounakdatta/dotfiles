@@ -1,0 +1,27 @@
+name: Test lend
+on:
+  push:
+    paths:
+    - configs/lend/**
+    - .github/workflows/lend.yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: configs/lend
+    steps:
+    - uses: actions/checkout@v7
+    - name: The tools
+      run: |
+        sudo apt-get install --yes --quiet --no-install-recommends pass
+        npm install --global "$(grep -o 'agent-browser@[0-9.]*' ../../hosts/festie/home.nix)"
+    - name: Passwords
+      run: python3 -B test_lend.py
+    - name: The other computer's disk
+      run: python3 -B test_disk.py
+    - name: Notes, written on both sides at once
+      run: python3 -B test_notes.py 20
+    - name: Browsers, on a throwaway Chrome
+      run: python3 -B test_browser.py
