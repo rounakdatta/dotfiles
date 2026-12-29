@@ -5,7 +5,7 @@
   lend status       is it up, when were the notes last the same, which passwords were asked for
   lend ssh [CMD…]   a shell or one command over there
   lend open         opens its disk, which is locked after every start; `run` does it by itself when it may (disk.py)
-  lend chrome …     Chrome, so that it may be lent (`lent-chrome`, which starts the browsers below)
+  lend chrome …     Chrome; with the profile of a browser below it starts so that it may be lent (`lent-chrome`)
 
 For as long as it stands, the other one has (borrow.py is its side):
   - passwords, one at a time and by name. Never those listed in the entry lend/never or lend's own, nor
@@ -417,8 +417,9 @@ if __name__ == "__main__":
         run()
     elif what == "status":
         status()
-    elif what == "chrome":
-        os.execvp("google-chrome-stable", ["google-chrome-stable", *(browser.flags(door()) if TO else []), *sys.argv[2:]])
+    elif what == "chrome":  # (any other profile starts as always)
+        lent = {f"--user-data-dir={os.path.expanduser(b['profile'])}" for b in CONFIG["browsers"].values()}
+        os.execvp("google-chrome-stable", ["google-chrome-stable", *(browser.flags(door()) if TO and lent & set(sys.argv) else []), *sys.argv[2:]])
     elif what == "open":
         os.makedirs(RUN, mode=0o700, exist_ok=True)
         print(tend(lambda: the_disk().open("--it-was-me" in sys.argv)))
