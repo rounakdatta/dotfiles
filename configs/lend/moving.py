@@ -31,7 +31,7 @@ GONE = 86400  # one that is gone there for so long isn't given any more, and aft
 # (there: its number and how many chats it has, then each file with its size and time. `ln`: spare.machine may be at it as well)
 LOOK = """cd && mkdir -p .local/share/lend && m=.local/share/lend/machine || exit 1
 [ -s $m ] || { od -An -tx1 -N16 /dev/urandom | tr -d ' \\n' > $m.$$; ln $m.$$ $m; rm -f $m.$$; } 2> /dev/null
-echo "$(cat $m) $(find .paseo/agents -name '*.json' 2> /dev/null | wc -l)"
+echo "$(cat $m) $([ -e .local/share/lend/arriving ] && echo 0 || find .paseo/agents -name '*.json' 2> /dev/null | wc -l)"
 for f in PATTERNS; do [ ! -f "$f" ] || [ -L "$f" ] || printf '%s\\n' "$f"; done | tr '\\n' '\\0' | xargs -0r stat -c '%s %.9Y %n' --
 [ ! -f DATABASE ] || echo "$(stat -c '%s %.9Y' DATABASE) DATABASE $(stat -c '%s %.9Y' DATABASE-wal 2> /dev/null)"
 echo all""".replace("PATTERNS", " ".join(FILES)).replace("DATABASE", DATABASE)
@@ -46,17 +46,18 @@ with tempfile.TemporaryDirectory(dir=".cache/lend") as d:
         shutil.copyfileobj(open(f"{{d}}/db", "rb"), out, 1 << 20)'"""
 
 # (there: all of it is there before anything changes. Paseo is halted meanwhile, so that it writes nothing over it, and never wakes up:
-#  the container ends with it and starts again. Only where there is a door for home, which is how a work computer looks: this must never
+#  the container ends with it and starts again. Only files go over it, no folders: the home itself is root's. Only where there is a door for home, which is how a work computer looks: this must never
 #  stop the Paseo of any other)
 GIVE = f"""cd && umask 077 && mkdir -p .cache/lend && d=$(mktemp -d .cache/lend/next.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 its() {{ [ ! -f .local/state/door/sshd_config ] || pkill "$@"; }}
 tar -C "$d" -xf - && [ "$(cat "$d/.whole")" = whole ] || {{ echo "only a part of it came" >&2; exit 1; }}
-rm "$d/.whole"; [ ! -f "$d/{DATABASE}.gz" ] || gunzip "$d/{DATABASE}.gz" || exit 1
+rm "$d/.whole"; mkdir -p .local/share/lend && : > .local/share/lend/arriving || exit 1  # (until all of it is in its place, this is a new machine)
+[ ! -f "$d/{DATABASE}.gz" ] || gunzip "$d/{DATABASE}.gz" || exit 1
 its -STOP -f '^Paseo (Supervisor|Daemon)'
-(cd "$d" && tar -cf - .) | tar --no-overwrite-dir -xf - || {{ its -CONT -f '^Paseo (Supervisor|Daemon)'; exit 1; }}
+(cd "$d" && find . -type f -print0 | tar --null --no-recursion -T - -cf -) | tar -xf - || {{ its -CONT -f '^Paseo (Supervisor|Daemon)'; exit 1; }}
 [ ! -f "$d/{DATABASE}" ] || rm -f {DATABASE}-wal {DATABASE}-shm
-rm -rf "$d"; echo given
+rm -rf "$d" .local/share/lend/arriving; echo given
 its -KILL -f '^Paseo (Supervisor|Daemon)'; its -TERM -x tini; :"""
 
 
