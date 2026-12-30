@@ -16,16 +16,16 @@ So a folder that goes as a whole comes back, with all its notes. To be rid of it
 copy (KEPT/notes/NAME) as well, on both computers.
 
 Only one side talks to the other (lend.py). There, `lend-notes` waits for its questions on stdin for as
-long as the connection stands, so that it remembers which notes it changed a while ago.
+long as the connection stands.
 """
-import contextlib, ctypes, errno, fcntl, glob, os, re, shutil, stat, subprocess, sys, tempfile, time
+import contextlib, ctypes, errno, fcntl, glob, json, os, re, shutil, stat, subprocess, sys, tempfile, time
 
 LIVE = os.path.expanduser("~/.claude/projects")
 KEPT = os.path.expanduser(os.environ.get("LEND_KEPT", "~/.local/share/lend"))
 FOLDERS = ("-personal", "-work")  # those of my projects; the rest are experiments
 LARGEST = 1 << 20  # what is longer is no note
 OPEN = 200  # so many of the files that we took away are looked at again, at once
-REMEMBERED = 3600  # for so long we know what we wrote into a note: somebody may still have the one from before in hand
+REMEMBERED = 3600  # for so long we know what was in a note before we wrote in it: somebody may still have that one in hand
 MARK = "user.lend"  # what tells a live folder from a later one of its name
 # (What comes from the other side is text, never a link to a file here or a program to run.)
 SAFE = {"core.symlinks": "false", "core.hooksPath": "/dev/null", "submodule.recurse": "false", "transfer.fsckObjects": "true"}
@@ -141,9 +141,20 @@ def union(base, mine, theirs):
     return done.stdout if done.returncode == 0 else f"{mine.rstrip()}\n{theirs}"  # (rather twice than not at all)
 
 
+def words(text):
+    """The lines of a note that say something. (``` or --- are in many.)"""
+    return {x.strip() for x in text.split("\n") if re.search(r"\w", x)}
+
+
+def alike(a, b):
+    """Is it the same line in other words? So it is in an index, if both lead to the same note, or if one goes on where the other ends. (Two others that differ in a word can be two things.)"""
+    links = [re.findall(r"\]\(([^)]+)\)", x) for x in (a, b)]
+    return links[0] == links[1] != [] or a in b or b in a and len(b.split()) > 3
+
+
 class Seen(dict):
     """What each live note held when we last looked. On disk as well, for after a restart: there it is never ahead of
-    the commit it goes with, whose number is in `.at`. In `.mark` is which live folder it was."""
+    the commit it goes with, whose number is in `.at`. In `.mark` is which live folder it was, in `.gave` Notes.gave."""
 
     def __init__(self, folder, known):
         super().__init__()
@@ -159,8 +170,8 @@ class Seen(dict):
         self.mark = self.about("mark")
 
     def about(self, what):
-        with contextlib.suppress(OSError, ValueError):
-            self.had[what] = text(f"{self.folder}/.{what}") or ""
+        with contextlib.suppress(OSError, ValueError), open(f"{self.folder}/.{what}", newline="", **BYTES) as f:
+            self.had[what] = f.read().replace("\0", "")  # (a hard reset may leave nothing but zero bytes)
         return self.had.get(what, "")
 
     def __setitem__(self, name, content):
@@ -176,8 +187,8 @@ class Seen(dict):
         for name in list(self):
             self.drop(name)
 
-    def save(self, commit):
-        for what, now in (("at", commit), ("mark", self.mark)):
+    def save(self, commit, gave):
+        for what, now in (("at", commit), ("mark", self.mark), ("gave", json.dumps(gave))):
             if self.had.get(what) != now:
                 os.replace(put(f"{self.folder}/.{what}", now), f"{self.folder}/.{what}")
                 self.had[what] = now
@@ -200,7 +211,7 @@ class Notes:
         self.points = 0  # how often it got a new one
         self.seen = None
         self.still = {}  # name -> how the live note looked, and which blob it was, when the two were last the same
-        self.gave = {}  # name -> [(before, after, when)]: what we wrote into a live note a while ago
+        self.gave = {}  # name -> [(what was in it, when)]: the live notes that we wrote in a while ago
         self.taken = {}  # name -> [[file, what we know to be in it, when]]: those that we took away a moment ago, still open
         self.saved = 0  # times a writer still had the old note in hand, and nothing was lost
         self.wrong = []  # what did not work this time
@@ -257,6 +268,8 @@ class Notes:
                     raise
                 self.aside(str(e))
         self.seen = Seen(f"{self.copy}/seen", lambda at: at and self.newest and not git(self.copy, "merge-base", "--is-ancestor", at, self.newest).returncode)
+        with contextlib.suppress(ValueError):
+            self.gave = {f: [x for x in gave if time.time() - x[1] < REMEMBERED] for f, gave in json.loads(self.seen.about("gave") or "{}").items()} | self.gave
         self.tidy()
 
     def tidy(self):
@@ -370,11 +383,11 @@ class Notes:
             if None not in looks and time.time() - looks[0][0] / 1e9 > .1:
                 self.still[f] = looks
         else:
-            self.settle(f, here, live, theirs, new, again=base != seen)
+            self.settle(f, here, live, theirs, new)
         for _, now, x in late:
             x[1] = now  # (from here on the copy has it)
         if f in self.gave:  # (each counts for one look at least, however late that comes)
-            self.gave[f] = [x for x in self.gave[f] if time.time() - x[2] < REMEMBERED]
+            self.gave[f] = [x for x in self.gave[f][-50:] if time.time() - x[1] < REMEMBERED]
             if not self.gave[f]:
                 del self.gave[f]
 
@@ -405,27 +418,33 @@ class Notes:
                 file.close(), self.taken[f].remove(x)
                 raise
             if now and now != before:
-                found.append((self.old_in_hand(f, now, before, still_there=True), now, x))
+                found.append((self.old_in_hand(f, now, before), now, x))
             elif time.time() - when > (10 if now else 60):  # (False: still at it)
                 file.close(), self.taken[f].remove(x)
         return found
 
-    def old_in_hand(self, f, mine, base, still_there=False):
-        """A writer reads a note, thinks, and writes it back whole. If we changed it in between, what we
-        brought is gone from it: then the note to compare with is the one from before."""
-        gave = self.gave.get(f, []) if mine is not None and mine != base else ()
-        has = set(mine.split("\n")) if gave else ()
-        for i, (before, after, _) in enumerate(gave):
-            brought = set(after.split("\n")) - set(before.split("\n"))
-            if brought and not brought & has:
-                if not still_there:  # (what we brought is in the live note all the same)
-                    del gave[i:]
-                self.saved += 1
-                return before
-        return base
+    def old_in_hand(self, f, mine, base):
+        """A writer reads a note, thinks, and writes it back whole. If we wrote in it in between, what we brought is gone from it: then the
+        note to compare with is the one that they had read. The lines in which the two differ tell which one that was: most are as in the
+        older one, and of ours they have none that says much. (If somebody takes out what just came and does more than that, it comes back
+        once. But who does no more than that means it, and so does who makes a note as it was before, or writes all of it anew. If all of
+        the note came, that may be somebody who had not seen that there is one now: for ten minutes.)"""
+        found, has, now = [], words(mine or ""), words(base or "")
+        for before, when in self.gave.get(f, []) if mine is not None and mine != base else ():
+            had = words(before)
+            if not had and time.time() - when > 600:
+                continue
+            if has in (had, now - (now - had - has)):
+                return base
+            both, differ, others = had & now, had ^ now, has - had - now
+            ours = [x for x in differ if (x in has) == (x in now) or x in now and any(alike(x, y) for y in others)]
+            if len(ours) * 2 < len(differ) and not any(len(x.split()) > 3 for x in ours if x in now) and (len(both & has) * 2 > len(both) if both else not ours):
+                found.append((len(had - has), before))
+        self.saved += bool(found)
+        return min(reversed(found), key=lambda x: x[0])[1] if found else base  # (the newest of those from which the least is gone)
 
-    def settle(self, f, here, live, theirs, new, again):
-        """Both get the new one. `again`: what is new in it had come before, and somebody took it out. If they do that once more, they mean it."""
+    def settle(self, f, here, live, theirs, new):
+        """Both get the new one."""
         if new != theirs:
             self.changed = True
             if new is None:
@@ -441,8 +460,7 @@ class Notes:
                 self.seen[f] = live
             return
         self.seen[f] = new
-        if not again:
-            self.gave.setdefault(f, []).append((live or "", new, time.time()))
+        self.gave.setdefault(f, []).append((live or "", time.time()))
 
     def give(self, f, here, live, new):
         """`new` comes in the live note's place (None: it goes), whatever is there by now. False: somebody made or deleted it just then."""
@@ -483,7 +501,7 @@ class Notes:
             if not self.newest or tree != self.git("rev-parse", f"{self.newest}^{{tree}}"):
                 self.move(tree, self.newest)
             self.changed = False
-        self.seen.save(self.newest)
+        self.seen.save(self.newest, self.gave)
 
     def move(self, tree, *parents):
         self.point(self.git("commit-tree", tree, *(y for x in parents if x for y in ("-p", x)), "-m", "notes"))
