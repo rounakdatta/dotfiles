@@ -9,7 +9,7 @@ let
   cfg = config.programs.lend;
 
   lend = pkgs.runCommand "lend" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-    install -m 644 -Dt $out/lib/lend ${./.}/{lend,accounts,browser,gate,disk,far,moving,notes,spare}.py
+    install -m 644 -Dt $out/lib/lend ${./.}/{lend,accounts,browser,gate,disk,far,moving,notes,paseo,spare}.py
     makeWrapper ${pkgs.python3}/bin/python3 $out/bin/lend --add-flags "-B $out/lib/lend/lend.py" \
       --prefix PATH : ${lib.makeBinPath [ config.programs.password-store.package pkgs.git pkgs.openssh ]}
     makeWrapper $out/bin/lend $out/bin/lent-chrome --add-flags chrome
@@ -32,6 +32,12 @@ in
         default = "";
         type = lib.types.str;
         description = "The entry with the key of the other one's disk, and what disk.py wants to know beside it.";
+      };
+
+      paseo = lib.mkOption {
+        default = "";
+        type = lib.types.str;
+        description = "What Paseo here calls the other one (`paseo host`). It then gets there through the other one's door, not over the relay (paseo.py).";
       };
 
       browsers = lib.mkOption {
@@ -59,7 +65,8 @@ in
   config = lib.mkMerge [
     (lib.mkIf cfg.enable {
       home.packages = [ lend ];
-      xdg.configFile."lend.json".text = builtins.toJSON { inherit (cfg) browsers closed disk; };
+      xdg.configFile."lend.json".text = builtins.toJSON { inherit (cfg) browsers closed disk paseo; };
+      programs.ssh.includes = lib.mkIf (cfg.paseo != "") [ "~/.cache/lend/ssh_config" ];
       # What agents are told: Claude Code and Codex load these into every session.
       home.file.".claude/rules/lend.md".source = ./rule.md;
       home.file.".codex/AGENTS.md".text = builtins.readFile ./rule.md;

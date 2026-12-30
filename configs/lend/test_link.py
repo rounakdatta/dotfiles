@@ -44,7 +44,7 @@ def port():
 
 
 # -- the other computer: an sshd for this user, whose every command runs in a home of its own ------------
-DOOR, THEIR_SERVICE, MY_SERVICE, STATUS = port(), port(), port(), port()
+DOOR, THEIR_SERVICE, MY_SERVICE, STATUS, THEIR_PASEO = port(), port(), port(), port(), port()
 for name in ("host", "key"):
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{T}/{name}"], check=True)
 write(f"{T}/bin/over-there", f'''#!/usr/bin/env bash
@@ -62,6 +62,7 @@ PidFile none
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 StreamLocalBindUnlink yes
+PermitOpen 127.0.0.1:{THEIR_PASEO}
 ClientAliveInterval 2
 ClientAliveCountMax 2
 MaxSessions 50
@@ -310,6 +311,43 @@ check("and there again while the passwords are locked", soon(lambda: reaches() a
 os.rename(f"{T}/store/locked", f"{T}/store/lend/disk")
 check("it ends in good order", end(p) == 0 and "Traceback" not in text(f"{T}/log"), log())
 os.environ["LEND_TO"] = f"{getpass.getuser()}@127.0.0.1:{DOOR}"
+
+# -- Paseo here goes through the door as well ---------------------------------------------------------------
+RELAY = "relay://relay.example:443/srv_1?key=AAAA&password=a%2Bb"
+
+
+class Theirs(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(403), self.end_headers()
+
+    log_message = lambda *_: None
+
+
+theirs = http.server.ThreadingHTTPServer(("127.0.0.1", THEIR_PASEO), Theirs)
+threading.Thread(target=theirs.serve_forever, daemon=True).start()
+write(f"{HOME}/.paseo/hosts.json", json.dumps([{"registrationId": "hst_1", "label": "there", "enabled": True, "status": "online", "connection": RELAY}]))
+write(f"{HOME}/.paseo-app/bin/paseo", f'''#!{sys.executable}
+import json, os, sys
+f = "{HOME}/.paseo/hosts.json"
+hosts = json.load(open(f))
+hosts[0]["connection"] = sys.argv[5]
+json.dump(hosts, open(f + ".new", "w")), os.replace(f + ".new", f)
+''', 0o755)
+write(f"{HOME}/.config/two.json", json.dumps({"every": 1, "disk": "lend/disk", "paseo": "there"}))
+address = lambda: json.loads(text(f"{HOME}/.paseo/hosts.json"))[0]["connection"]
+through = lambda to: subprocess.run(["ssh", "-F", f"{RUN}/ssh_config", "-o", "BatchMode=yes", "-W", to, "there-door"], input=b"GET / HTTP/1.0\r\n\r\n", capture_output=True, timeout=20)
+p = run(f"import paseo; paseo.PORT, paseo.SHUT = {THEIR_PASEO}, 5")
+check("Paseo goes through the door once it stays open", soon(lambda: address() == "ssh://there-door?password=a%2Bb"), address(), status(), log())
+check("ssh finds it by that name", through(f"127.0.0.1:{THEIR_PASEO}").stdout.startswith(b"HTTP/"), text(f"{RUN}/ssh_config"), through(f"127.0.0.1:{THEIR_PASEO}"))
+check("and it leads to nothing else there", b"prohibited" in (said := through(f"127.0.0.1:{MY_SERVICE}")).stderr and not said.stdout, said)
+check("`lend status` says so", "Paseo gets there through its door" in lend_("status").stdout, lend_("status"))
+gone()
+check("over the relay while it is shut", soon(lambda: address() == RELAY), address(), status(), log())
+door = sshd()
+check("and through it again", soon(lambda: address().startswith("ssh://there-door")) and "Paseo: through the door" in text(f"{T}/log"), address(), status(), log())
+check("the rest is lent as before", soon(lambda: password() and reaches()), status(), log())
+check("it ends in good order with that too", end(p) == 0 and "Traceback" not in text(f"{T}/log"), log())
+theirs.shutdown()
 
 # -- files and commands over it ---------------------------------------------------------------------------
 sys.path.insert(0, HERE)

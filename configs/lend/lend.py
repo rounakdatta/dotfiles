@@ -19,6 +19,7 @@ For as long as it stands, the other one has (borrow.py is its side):
     is lent only after `lend <its name> 8h`; then every site whose password never leaves here is closed too.
   - the accounts that chats run on, but not what it takes to renew them (accounts.py).
   - the private sites, whose address is that of LEND_DOOR, and the services in LEND_SERVICES.
+And Paseo here gets to the chats there through the same door (paseo.py).
 Nothing there can open anything here by itself: hanging up ends all of it. And nothing comes back from
 there but what was asked for, a copy of the work, the notes on work (the others go there and never
 return, because the chats here do what their notes say), and what the next machine there will need: what
@@ -32,10 +33,10 @@ the nightly backup takes along.
 """
 import collections, contextlib, fcntl, fnmatch, glob, http.server, io, json, os, re, shlex, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time
 
-import accounts, browser, disk, far, gate, moving, notes, spare
+import accounts, browser, disk, far, gate, moving, notes, paseo, spare
 
 HOME = os.path.expanduser("~")
-CONFIG = {"neverEntry": "lend/never", "disk": "", "anHour": 30, "every": 15, "browsers": {}, "closed": [], "bothWays": ["-work"]}
+CONFIG = {"neverEntry": "lend/never", "disk": "", "anHour": 30, "every": 15, "browsers": {}, "closed": [], "bothWays": ["-work"], "paseo": ""}
 try:
     with open(f"{HOME}/.config/lend.json") as f:
         CONFIG |= json.load(f)
@@ -405,7 +406,13 @@ def ssh_options():
     with open(f"{known}.{os.getpid()}", "w") as f:
         f.write(f"[{address}]:{port} {os.environ['LEND_HOST_KEY']}\n")
     os.replace(f"{known}.{os.getpid()}", known)
-    return ["-p", port, "-i", os.path.expanduser(os.environ.get("LEND_KEY", "~/.ssh/lend")), "-S", f"{RUN}/connection",
+    key = os.path.expanduser(os.environ.get("LEND_KEY", "~/.ssh/lend"))
+    if CONFIG["paseo"]:  # (~/.ssh/config includes it. What Paseo needs of the options below, for a connection of its own)
+        with open(f"{RUN}/ssh_config.{os.getpid()}", "w") as f:
+            f.write("\n  ".join((f"Host {paseo.door(CONFIG['paseo'])}", f"HostName {address}", f"Port {port}", f"User {user_at.split('@')[0]}", f'IdentityFile "{key}"', "IdentitiesOnly yes", f'UserKnownHostsFile "{known}"',
+                                "StrictHostKeyChecking yes", "ServerAliveInterval 10", "ServerAliveCountMax 3")) + "\n")
+        os.replace(f"{RUN}/ssh_config.{os.getpid()}", f"{RUN}/ssh_config")
+    return ["-p", port, "-i", key, "-S", f"{RUN}/connection",
             "-F", "none", "-o", "IdentitiesOnly=yes", "-o", f"UserKnownHostsFile={known}", "-o", "StrictHostKeyChecking=yes",
             "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
             "-o", "LogLevel=ERROR"], user_at
@@ -438,11 +445,16 @@ class Connection:
     def __init__(self):
         self.options, self.to = ssh_options()
         self.p, self.missing, self.trouble = None, [], ""
+        self.stood = None  # the last one that came up
         self.began, self.known = 0, None  # when it came up; the connection over which we saw that its machine is not a new one, or no longer
         self.new = False  # its machine was one, and its work has not been asked about since
 
     def up(self):
         return bool(self.p) and self.p.poll() is None
+
+    def stands(self):
+        """It is up, and not only dialling."""
+        return self.up() and self.stood is self.p
 
     def says(self, *what):
         return subprocess.run(["ssh", *self.options, *what, self.to], capture_output=True, text=True, errors="replace", timeout=40)
@@ -461,7 +473,7 @@ class Connection:
         end = time.time() + 20
         while self.up() and time.time() < end:
             if self.says("-O", "check").returncode == 0:
-                self.began = time.time()
+                self.began, self.stood = time.time(), self.p
                 return True
             time.sleep(.25)
         self.p.kill()
@@ -722,6 +734,21 @@ def keep_accounts(connection):
             time.sleep(4 * CONFIG["every"])
 
 
+def keep_paseo(connection):
+    """Paseo here takes the short way to the one there, whenever there is one."""
+    way, last = way_of_paseo(), None
+    while way:
+        time.sleep(CONFIG["every"])
+        said = tend(lambda: way.round(connection.stands()))
+        if said and said != last:
+            log("Paseo:", said)
+        last = said or last
+
+
+def way_of_paseo():
+    return paseo.Way(CONFIG["paseo"], f"{notes.KEPT}/paseo-relay", f"{RUN}/ssh_config") if CONFIG["paseo"] else None
+
+
 def tend(what):
     """Does it, or says why not. What is around it goes on."""
     try:
@@ -773,7 +800,7 @@ def run():
         threading.Thread(target=http.server.ThreadingHTTPServer(("", int(port)), How).serve_forever, daemon=True).start()
     for which in CONFIG["browsers"]:
         serve_browser(which, f"{RUN}/browser-{which}.sock", connection)
-    for keeper in (keep_accounts, keep_moving, keep_spare):
+    for keeper in (keep_accounts, keep_moving, keep_spare, keep_paseo):
         threading.Thread(target=keeper, args=(connection,), daemon=True).start()
     while True:
         there, since = None, 0
@@ -848,6 +875,8 @@ def status():
         say("its disk:", s.get("disk"), s.get("log") or "", its_disk.others())
     say("browsers lent:", *map(how_it_is_lent, sorted(CONFIG["browsers"])), sep="\n  ")
     say("accounts for chats the same there:", ", ".join([*accounts.seats(), *("ChatGPT" for x in (f"{HOME}/.codex/auth.json",) if accounts.lent_plan(x))]) or "none", *(f"\n  NOT {x}" for x in s.get("accounts", [])))
+    if way := way_of_paseo():
+        say("Paseo gets there", way.now())
     say("notes the same on both sides:", ago(s.get("same")), *(f"\n  NOT {x}" for x in s.get("wrong", [])[:20]))
     say("a copy of the work there:", ago(s.get("spared")), *(f"\n  {x}" for x in s.get("spare", [])))
     say("what the next machine there will need, sign-ins and chats:", ago(s.get("moving")), f"\n  NOT now: {s['unmoved']}" if s.get("unmoved") else "")

@@ -438,8 +438,8 @@ in
         hopkins.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "hopkins";
-          rev = "12037f47d4e7c49988113045cb8f9c8d0c0583fe"; # v0.7.0: tasks run on any connected computer, and the chats there use this one hopkins (hopkins#14)
-          hash = "sha256-f44vo1YOz6YAgfLOeTOBJ8tcWSvd7Du/HB6/2/2x1cY=";
+          rev = "aaed564dd87dad8a8c90ee072bb5454cf874fa2f"; # v0.7.0: tasks run on any connected computer, and the chats there use this one hopkins (hopkins#14)
+          hash = "sha256-7LQ1hTPNOwyjjzs7FgFHcHDi/ChSgucimS46cIjFuq4=";
         };
         # Ours (rounakdatta/paseo-ink, MIT): an Ink (get.ink) whiteboard beside
         # a chat, turned on per chat with the Canvas pill. The chat's agent
@@ -509,6 +509,7 @@ in
     lend = {
       enable = true;
       disk = "lend/disk";
+      paseo = "puffin";
       # GitHub deploys this computer, Tailscale leads to it, and the rest has its
       # secrets, its backups, its names or the mail that resets a password.
       closed = [
