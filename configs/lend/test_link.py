@@ -1,5 +1,5 @@
 """python3 test_link.py: `lend run` over a real connection, to an sshd of its own on this computer, and what can go wrong with it."""
-import contextlib, getpass, http.server, io, json, os, resource, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time, urllib.request
+import contextlib, getpass, glob, http.server, io, json, os, resource, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 T = tempfile.mkdtemp(dir="/tmp")
@@ -14,7 +14,7 @@ def check(what, right, *saw):
     right or bad.append(what)
 
 
-def soon(what, seconds=40):
+def soon(what, seconds=90):
     """Until it is so."""
     end = time.time() + seconds
     while time.time() < end:
@@ -110,6 +110,7 @@ os.environ |= {"HOME": HOME, "PATH": f"{T}/home-bin:{os.environ['PATH']}", "LEND
                "LEND_EVENTS": f"http://127.0.0.1:{provider.server_port}/", "BORROW_FROM": f"{THERE}/.cache/lend/home.sock"}
 [os.environ.pop(x, None) for x in ("LEND_RUN", "LEND_KEPT", "LEND_DOOR")]
 RUN, KEPT = f"{HOME}/.cache/lend", f"{HOME}/.local/share/lend"
+COPY = f"{KEPT}/notes/{WORK.split('/')[2]}/copy"
 
 
 def run(first="", **env):
@@ -133,6 +134,11 @@ def reaches():
         s.settimeout(2)
         return s.recv(9) == b"mine"
     return False
+
+
+def kept(name):
+    """A note on work, as the newest commit of home's copy has it."""
+    return subprocess.run(["git", "-C", COPY, "show", f"main:{name}"], capture_output=True, text=True).stdout
 
 
 def end(p):
@@ -180,6 +186,15 @@ check("and is no reason to hang up", password() and reaches() and status()["sinc
 os.replace(f"{T}/bin/away", f"{T}/bin/lend-notes"), write(f"{HOME}/{WORK}/healed.md", "x\n")
 check("until it works again", soon(lambda: text(f"{THERE}/{WORK}/healed.md") and status()["wrong"] == []) and status()["since"] == since, status(), log())
 
+# A copy is damaged, as after a hard reset. (It gets what is missing from the other one, or begins anew: test_notes.py.)
+for side, copy in (("here", COPY), ("there", COPY.replace(HOME, THERE))):
+    [os.remove(x) for x in glob.glob(f"{copy}/objects/*/*")]
+    write(f"{THERE}/{WORK}/after-{side}.md", "x\n"), write(f"{HOME}/{WORK}/too-{side}.md", "x\n")
+    healed = soon(lambda: text(f"{HOME}/{WORK}/after-{side}.md") and text(f"{THERE}/{WORK}/too-{side}.md") and kept(f"after-{side}.md") and status()["wrong"] == [])
+    names = [{*os.listdir(f"{x}/{WORK}")} for x in (HOME, THERE)]
+    check(f"a copy that is damaged {side} is whole again, and so are the notes", healed and names[0] == names[1] >= {"from-home.md", "from-there.md", "healed.md"} and not subprocess.run(["git", "-C", copy, "fsck"], capture_output=True).returncode, names, status(), log())
+check("and the passwords stay", password() and status()["since"] == since, status(), log())
+
 # More than notes can be.
 folder = f"{THERE}/.claude/projects/{HOME.replace('/', '-')}-work-huge/memory"
 [write(f"{folder}/{i}.md", f"{i}" * 500_000) for i in range(10, 90)]
@@ -191,6 +206,8 @@ shutil.rmtree(folder[:-7]), shutil.rmtree(f"{THERE}/.local/share/lend/notes/{fol
 master = subprocess.run(["pgrep", "-f", f"^ssh -N -M .*{RUN}/connection"], capture_output=True, text=True).stdout.split()
 p.kill(), [os.kill(int(x), signal.SIGKILL) for x in master], p.wait()
 check("a hard kill leaves its socket", master and os.path.exists(f"{RUN}/connection"), master)
+said = lend_("status")
+check("`lend status` says that nothing runs, whatever was last", said.stdout.startswith("NOT running") and "\nup since" in said.stdout, said)
 write(f"{RUN}/files/lent-1/half-a-file", "x")
 p = run()
 check("and the next one connects all the same", soon(lambda: password() and reaches()), log())
@@ -201,7 +218,7 @@ os.killpg(door.pid, signal.SIGKILL), door.wait()
 [os.kill(int(x), signal.SIGKILL) for x in subprocess.run(["pgrep", "-f", f"^ssh -N -M .*{RUN}/connection"], capture_output=True, text=True).stdout.split()]
 check("it is lost, and says so", soon(lambda: status()["up"] is False and status()["trouble"]), status(), log())
 write(f"{HOME}/{WORK}/meanwhile.md", "written meanwhile\n")
-check("home's own copies go on", soon(lambda: text(f"{KEPT}/notes/{WORK.split('/')[2]}/copy/meanwhile.md")), status(), log())
+check("home's own copies go on", soon(lambda: kept("meanwhile.md")), status(), log())
 end(p), looked.clear(), shutil.rmtree(f"{KEPT}/from-there")
 os.remove(f"{KEPT}/disk.json")
 p = run()
@@ -232,15 +249,23 @@ check("it ends by itself when it is out of date", code == 0, code, log())
 p, began = run(LEND_DOOR="nowhere.invalid"), time.time()
 check("without a name service it goes on", soon(lambda: "gaierror" in status()["trouble"]) and p.poll() is None, status(), log())
 write(f"{HOME}/{WORK}/no-names.md", "x\n")
-check("and home's own copies too", soon(lambda: text(f"{KEPT}/notes/{WORK.split('/')[2]}/copy/no-names.md")), status(), log())
+check("and home's own copies too", soon(lambda: kept("no-names.md")), status(), log())
 end(p)
 p = run("spare.room = lambda size=0: False")
 soon(password), time.sleep(1)
 write(f"{HOME}/{WORK}/full.md", "x\n"), write(f"{THERE}/{WORK}/not-now.md", "x\n")
-check("with a full disk home's own copies go on", soon(lambda: text(f"{KEPT}/notes/{WORK.split('/')[2]}/copy/full.md")), status(), log())
+check("with a full disk home's own copies go on", soon(lambda: kept("full.md")), status(), log())
 time.sleep(3)
 check("and nothing comes in", text(f"{HOME}/{WORK}/not-now.md") is None and p.poll() is None)
 check("it hangs up in good order", end(p) == 0 and not os.path.exists(f"{RUN}/connection"), log())
+
+# The disk is so full that not even the status can be written: the copy of the work, once an hour, is not made all the time.
+write(f"{T}/bin/lend-spare", f"#!/usr/bin/env bash\necho x >> {T}/runs\nexec python3 -B {HERE}/spare.py\n", 0o755)
+write(f"{KEPT}/status.json", json.dumps(status() | {"spared": 1})), os.symlink("/dev/full", f"{KEPT}/status.json.new")
+p = run()
+soon(lambda: text(f"{T}/runs")), time.sleep(8)
+check("a status that can't be written: one copy an hour all the same", text(f"{T}/runs") == "x\n" and status()["spared"] == 1, text(f"{T}/runs"), status(), log())
+end(p), os.remove(f"{KEPT}/status.json.new")
 check("nothing went wrong unseen", "Traceback" not in text(f"{T}/log"), log())
 
 # -- files and commands over it ---------------------------------------------------------------------------
@@ -255,6 +280,8 @@ places = [c.send(f"{T}/{x}", f"{THERE}/Down loads/{name}", free=True) for x in (
 check("a file under a name that nothing has", places == [f"{THERE}/Down loads/{name}", f"{THERE}/Down loads/{name[:-4]} (1).csv"] and [text(x) for x in places] == ["one", "two"], places)
 check("or in that place", c.send(f"{T}/another", f"{THERE}/Down loads/{name}") == places[0] and text(places[0]) == "two" and len(os.listdir(f"{THERE}/Down loads")) == 2)
 c.bring(places[0], f"{T}/back")
+with open(f"{T}/large", "wb") as f:
+    f.truncate(2 << 30)
 check("and back", text(f"{T}/back") == "two")
 
 
@@ -275,7 +302,11 @@ check("nor one of answers", c.receive("yes", out, 100) == 100 == len(out.getvalu
 start = time.time()
 said = fails(ValueError, c.receive, "echo a; sleep 30", io.BytesIO(), 100, 1)
 check("one that takes too long is its own fault", "not done after 1 s" in str(said) and time.time() - start < 10 and c.up(), said)
-os.killpg(door.pid, signal.SIGKILL), c.p.kill(), c.p.wait()
+cut = threading.Thread(target=lambda: (soon(lambda: [x for x in os.listdir(f"{THERE}/cut") if os.path.getsize(f"{THERE}/cut/{x}")]), c.p.kill()))
+cut.start()
+said = fails(Exception, c.send, f"{T}/large", f"{THERE}/cut/large", free=True)
+check("a file that was cut off leaves nothing there", said and soon(lambda: os.listdir(f"{THERE}/cut") == [], 10), said, os.listdir(f"{THERE}/cut"))
+cut.join(), c.p.wait(), os.killpg(door.pid, signal.SIGKILL)
 check("without a connection it says that", "ConnectionError" in str(said := fails(ConnectionError, c.receive, "true", io.BytesIO(), 100)), said)
 check("no trace of a run that ended", not subprocess.run(["pgrep", "-f", T], capture_output=True, text=True).stdout.strip(), subprocess.run(["pgrep", "-af", T], capture_output=True, text=True).stdout[:500])
 

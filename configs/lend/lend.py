@@ -407,10 +407,13 @@ def browser_ports():
     return {which: 9331 + i for i, which in enumerate(sorted(CONFIG["browsers"]))}
 
 
-# (there: what comes in as a file, in $1 as $2; with $5 as $3 ($4 is its ending) and a number, if there is one of that name)
-SAVE = '''mkdir -p "$1" && cd "$1" || exit 1; n=$2; i=0
+# (there: what comes in as a file of $6 bytes, in $1 as $2; with $5 as $3 ($4 is its ending) and a number, if there is one of that name. It has that name once it is whole)
+SAVE = '''mkdir -p "$1" && cd "$1" || exit 1; n=$2; i=0; t=.lent-$$
+trap 'rm -f "$t"' EXIT; trap 'exit 1' HUP INT PIPE TERM
+cat > "$t" || exit 1
+[ "$(stat -c %s "$t")" = "$6" ] || { echo "only a part of it came" >&2; exit 1; }
 [ -z "$5" ] || until (set -C; : > "$n") 2> /dev/null; do i=$((i + 1)); [ $i -lt 1000 ] || exit 1; n="$3 ($i)$4"; done
-cat > "$n" && printf %s "$PWD/$n"'''
+mv -fT -- "$t" "$n" && printf %s "$PWD/$n"'''
 
 
 class Connection:
@@ -471,8 +474,8 @@ class Connection:
         """`free`: under a name that nothing has there yet. Returns where it is."""
         (folder, name), out = os.path.split(there), io.BytesIO()
         with open(here, "rb") as f:
-            self.receive(shlex.join(["sh", "-c", SAVE, "sh", folder, name, *os.path.splitext(name), "yes" if free else ""]), out, 4096,
-                         300 + os.path.getsize(here) // 50_000, f)
+            size = os.fstat(f.fileno()).st_size
+            self.receive(shlex.join(["sh", "-c", SAVE, "sh", folder, name, *os.path.splitext(name), "yes" if free else "", str(size)]), out, 4096, 300 + size // 50_000, f)
         return out.getvalue().decode(errors="replace")
 
     def tell(self):
@@ -489,6 +492,7 @@ class NotesThere:
         self.helper = subprocess.Popen(connection.command("lend-notes"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.said = far.tail(self.helper.stderr)
         self.same = {}  # folder -> the commit both had
+        self.checked = {}  # folder -> when both looked whether what they keep is damaged
         self.url = f"ssh://{connection.to}:{TO.rsplit(':', 1)[1]}"
         self.env = {**notes.ENV, "GIT_SSH_COMMAND": shlex.join(["ssh", *connection.options, "-o", "ControlMaster=no"])}
 
@@ -538,6 +542,10 @@ class NotesThere:
                 raise
             except (OSError, ValueError) as e:
                 wrong.append(f"{name}: {e}")
+                if name in mine and time.time() - self.checked.get(name, 0) > 3600:  # (one that is damaged begins anew)
+                    self.checked[name] = time.time()
+                    mine[name].check(), self.ask("check", name)
+                    wrong += [f"{name}: {x}" for x in mine[name].wrong] + self.wrong
         return list(dict.fromkeys(wrong))
 
     def one(self, name, mine, there, both):
@@ -592,14 +600,14 @@ class How(http.server.BaseHTTPRequestHandler):
 
 def keep_spare(connection):
     """Once an hour a copy of the work that exists only there. If it fails, again after ten minutes or over the next connection."""
-    copy, failed = spare.Spare(connection.receive), (None, 0)
+    copy, failed, last = spare.Spare(connection.receive), (None, 0), 0  # (in mind as well: this disk may be too full to write it down)
     while True:
-        time.sleep(5)
+        time.sleep(min(5, CONFIG["every"]))
         p = connection.p
-        if not connection.up() or time.time() - read(STATUS, {}).get("spared", 0) < 3600 or failed[0] is p and time.time() - failed[1] < 600:
+        if not connection.up() or time.time() - max(last, read(STATUS, {}).get("spared", 0)) < 3600 or failed[0] is p and time.time() - failed[1] < 600:
             continue
         try:
-            files = copy.fetch()
+            files, last = copy.fetch(), time.time()
             write_status(spared=time.time(), spare=[f"{files} files came, {copy.came / 1e6:.1f} MB", *(f"NOT copied: {x}" for x in copy.trouble)])
             if not copy.trouble:
                 write_status(whole=time.time())
@@ -706,12 +714,26 @@ def the_disk():
     return disk.Disk(CONFIG["disk"], Lender.store, notes.KEPT, RUN) if CONFIG["disk"] else None
 
 
+def runs():
+    """Is `lend run` at it?"""
+    try:
+        with open(f"{RUN}/lock") as f:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def status():
     s, its_disk = read(STATUS, {}), the_disk()
     say = lambda *words, sep=" ": print(plain(sep.join(map(str, words))))
     if not s:
         return say("it has never run here")
     ago = lambda t: "never" if not t else f"{int(time.time() - t)} s ago" if time.time() - t < 120 else f"{int((time.time() - t) / 60)} min ago"
+    if not runs():
+        say("NOT running, so nothing is lent and no note goes over. (`lend run`; in the agentfest image it starts again by itself.) What was last:")
     say("up" if s.get("up") else "NOT up", f"since {ago(s['since'])}" if s.get("up") and s.get("since") else "", s.get("trouble") or "")
     if not spare.room():
         say("THIS disk is nearly full, so nothing comes over from there")
@@ -742,8 +764,10 @@ if __name__ == "__main__":
         os.makedirs(RUN, mode=0o700, exist_ok=True)
         its_disk = the_disk() or sys.exit("this computer has no key of another one's disk")
         print(plain(tend(lambda: its_disk.open(*map(int, more[1:]))) + its_disk.others()))
-    elif what == "spare" and (not more or more[0] == "restore" and len(more) in (2, 3)):
-        spare.restore(*map(os.path.abspath, more[1:])) if more else spare.show()
+    elif what == "spare" and not more:
+        spare.show()
+    elif what == "spare" and more[0] == "restore" and len(more) in (2, 3):
+        sys.exit(1 if spare.restore(*map(os.path.abspath, more[1:])) else 0)
     elif what == "ssh" and TO:
         os.execvp("ssh", Connection().command(*more))
     else:
