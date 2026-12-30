@@ -528,12 +528,15 @@ class Notes:
         if ours == "0":
             self.point(its)
         else:
-            done, sides = git(self.copy, "merge-tree", "--write-tree", "--allow-unrelated-histories", "--no-messages", "-z", self.newest, its), {}
-            tree, *odd = done.stdout.split("\0")
-            for x in filter(None, odd):  # one side deleted what the other wrote in: it stays. Anything else can't be merged
-                about, _, name = x.partition("\t")
-                sides.setdefault(name, set()).add(about.split()[2])
-            if not re.fullmatch("[0-9a-f]{40,64}", tree) or any({"2", "3"} <= x for x in sides.values()):
+            for how in ([], ["-X", "no-renames"]):  # (a note with a new name gets what the others wrote in it under its old one. If they have a new one of that name, it can't)
+                done, sides = git(self.copy, "merge-tree", "--write-tree", "--allow-unrelated-histories", "--no-messages", *how, "-z", self.newest, its), {}
+                tree, *odd = done.stdout.split("\0")
+                for x in filter(None, odd):  # one side deleted what the other wrote in: it stays. Anything else can't be merged
+                    about, _, name = x.partition("\t")
+                    sides.setdefault(name, set()).add(about.split()[2])
+                if works := re.fullmatch("[0-9a-f]{40,64}", tree) and not any({"2", "3"} <= x for x in sides.values()):
+                    break
+            if not works:
                 raise ValueError(f"git merge-tree: {(done.stderr.strip() or ' '.join(sides))[-200:]}")
             self.move(tree, self.newest, its)
         self.read()

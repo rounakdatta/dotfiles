@@ -482,6 +482,19 @@ del notes.ENV["GIT_TRACE2_EVENT"]
 check("what git writes is on the disk before anything counts on it", wrote >= {"hash-object", "mktree", "commit-tree", "merge-tree", "fetch", "push"} and not late, wrote, late)
 settled()
 
+# Notes get new names on both sides at once.
+lines = lambda *who: "".join(f"{x} {i}\n" for x in who for i in range(9))
+rename = lambda side, a, b: os.rename(f"{side.live}/{a}", f"{side.live}/{b}")
+named = lambda: [{f: "".join(sorted((read(side, f) or "").splitlines(True))) for f in side.names(side.live) if f.startswith(("name", "topic"))} for side in (home, away)]
+[write(home, f"name{i}.md", lines(f"first{i}")) for i in range(4)], settled()
+rename(home, "name1.md", "topic1.md"), write(away, "name1.md", "more\n", "a"), rename(home, "name2.md", "topic2.md"), rename(away, "name3.md", "topic2.md"), settled()
+two = {"name0.md": lines("first0"), "topic1.md": lines("first1") + "more\n", "topic2.md": lines("first2", "first3")}
+check("a note with a new name gets what the others write in it, and two with one name are one", named() == [two] * 2 and not home.wrong + away.wrong, named(), home.wrong, away.wrong)
+rename(home, "name0.md", "topic0.md"), os.remove(f"{away.live}/name0.md"), write(away, "topic0.md", lines("another")), settled()
+del two["name0.md"]
+two["topic0.md"] = lines("another", "first0")
+check("and so if the others have a new one of that name", named() == [two] * 2 and not home.wrong + away.wrong, named(), home.wrong, away.wrong)
+
 # What can't be merged is said, and tried again.
 home.merge("refs/remotes/nowhere")
 check("a merge that can't be", any("did not come in" in x for x in home.wrong), home.wrong)
