@@ -1,5 +1,5 @@
 """python3 test_spare.py: work on another computer, which is then gone. What only it had must come back from here."""
-import contextlib, glob, io, json, os, re, shutil, subprocess, sys, tempfile, time, types, urllib.parse
+import contextlib, glob, importlib.util, io, json, os, re, shutil, signal, subprocess, sys, tempfile, time, types, urllib.parse
 
 T = tempfile.mkdtemp()
 THERE, HOME, HUB = f"{T}/there/home/rounak", f"{T}/home", f"{T}/hub"
@@ -88,6 +88,7 @@ sh(f"""git clone -q --filter=blob:none hub:part.git part && cd part && git check
    git fetch -q --prune && ! git merge -q origin/main 2>/dev/null >&2""", f"{THERE}/work")
 # (two files renamed to one name, unresolved)
 sh("""git init -q renames && cd renames && seq 9 > x && seq 20 30 > y && git add . && git commit -qm 1 && git checkout -qb b && git mv x z && git commit -qam b && git checkout -q main && git mv x w && git commit -qam a && ! git merge -q b >/dev/null 2>&1""", f"{THERE}/work")
+sh(f"mkdir -p {THERE}/.cache/claude-ptc && git clone -q hub:app.git {THERE}/.cache/claude-ptc/own && echo own > {THERE}/.cache/claude-ptc/own/work.py && git clone -q hub:app.git .hidden && echo hidden > .hidden/work.py", f"{THERE}/work")
 sh("mkdir names && cd names && git init -q a--b && echo 1 > a--b/1 && mkdir a && git init -q a/b && echo 2 > a/b/2", f"{THERE}/work")
 sh(f"git init -q --bare bare.git && git -C old push -q ../bare.git main", f"{THERE}/work")
 sh(f"git -C group/clean worktree add -q --detach {T}/far-away && echo far > {T}/far-away/far", f"{THERE}/work")
@@ -110,7 +111,7 @@ write(f"{W}/both.jsonl", "same start\nhere\n", HOME)
 write(f"{W}/moved.jsonl", "x" * 9000 + "\nand on\n")
 write(f"{W}/moved.jsonl", "x" * 9000 + "\n", HOME)
 before = {x: looks(f"{THERE}/{x}") for x in ("work/app", "elsewhere/tree", "work/loose-head", "work/group/clean", "work/group/behind", "work/lonely", "work/unborn", "work/app/inner", "work/merged",
-                                             "work/old", "work/old-alone", "work/part", "work/sparse", "work/renames", "work/names/a--b", "work/names/a/b")}
+                                             "work/old", "work/old-alone", "work/part", "work/sparse", "work/renames", "work/names/a--b", "work/names/a/b", ".cache/claude-ptc/own", "work/.hidden")}
 objects = sh("find . -path '*/.git/*' -type f | sort | xargs sha1sum")
 
 # -- it comes home ----------------------------------------------------------------------------------
@@ -128,7 +129,7 @@ check("loose files", home(f"{K}/work/notes.txt") == "loose" and home(f"{K}/work/
 check("no huge ones, no links, nothing that is made again", sorted(os.listdir(f"{HOME}/{K}/work/plans")) == ["a"], os.listdir(f"{HOME}/{K}/work/plans"))
 made = lambda kind: {urllib.parse.unquote(x.removesuffix(kind)) for x in os.listdir(f"{HOME}/{K}/{spare.MADE}") if x.endswith(kind)}
 check("a list of every repository", made(".json") == {"work/app", "work/app/inner", "work/group/clean", "work/group/behind", "work/lonely", "work/unborn", "work/merged", "work/old", "work/old-alone",
-                                                     "work/part", "work/renames", "work/names/a--b", "work/names/a/b", "work/bare.git"}, made(".json"))
+                                                     "work/part", "work/renames", "work/names/a--b", "work/names/a/b", "work/bare.git", ".cache/claude-ptc/own", "work/.hidden"}, made(".json"))
 check("a worktree outside of its home", f"{T}/far-away" in open(f"{HOME}/{K}/{spare.MADE}/work%2Fgroup%2Fclean.json").read())
 sh(f"git worktree remove --force {T}/far-away", f"{THERE}/work/group/clean")
 kept.fetch()
@@ -174,6 +175,11 @@ kept.fetch()
 
 asked.clear()
 check("again: only the question, nothing comes", kept.fetch() == 0 and len(asked) == 1 and not kept.trouble, *asked)
+[write(f"work/many/{i}'s file", f"{i}" * i) for i in range(1500)], asked.clear()
+many = kept.fetch()
+check("many small files come in lots", many == 1500 and len(asked) < 6 and not kept.trouble and all(home(f"{K}/work/many/{i}'s file") == f"{i}" * i for i in range(1500)), many, len(asked), *kept.trouble)
+check("with the time they had", os.stat(f"{HOME}/{K}/work/many/7's file").st_mtime_ns == os.stat(f"{THERE}/work/many/7's file").st_mtime_ns)
+shutil.rmtree(f"{THERE}/work/many"), shutil.rmtree(f"{HOME}/{K}/work/many"), kept.fetch()
 with open(f"{THERE}/{W}/s1.jsonl", "a") as f:
     f.write('{"n": 2}\n')
 check("a chat that grew: only its end", kept.fetch() == 1 and home(f"{W}/s1.jsonl").endswith('{"n": 1}\n{"n": 2}\n') and len(home(f"{W}/s1.jsonl")) == 2001 * 9 and kept.came < 5000, kept.came)
@@ -309,12 +315,13 @@ if os.getuid():
 
 # A hard reset takes away what is not on the disk yet, so nothing gets its name before it is. And what one left half empty here comes again.
 C = ".codex/sessions/2026/12/29/r.jsonl"
-forced, named, usual = set(), {}, (os.fsync, os.replace)
+forced, named, usual = set(), {}, (os.fsync, os.replace, spare.force_all)
+spare.force_all = lambda folder: (forced.update(glob.glob(f"{folder}/tmp*")), usual[2](folder))[1]
 os.fsync = lambda fd: (forced.add(os.readlink(f"/proc/self/fd/{fd}")), usual[0](fd))[1]
 os.replace = lambda a, b: (named.update({os.path.basename(b): a in forced}), usual[1](a, b))[1]
 write("work/app/n e w", "once more"), write("work/plans/z", "z again"), write(C, home(C) + "and on\n"), os.remove(f"{HOME}/{K}/machine")
 in_here()
-os.fsync, os.replace = usual
+os.fsync, os.replace, spare.force_all = usual
 check("what gets a name is on the disk", all(named.values()) and {*named} >= {"work%2Fapp.bundle", "work%2Fapp.json", "list.json", "machine", "z"} and f"{HOME}/{C}" in forced and home(C).endswith("and on\n") and not kept.trouble, named, *kept.trouble)
 cut = {x: open(f"{HOME}/{x}", "rb").read() for x in (f"{K}/work/plans/z", f"{K}/{spare.MADE}/work%2Fapp.bundle", f"{K}/{spare.MADE}/work%2Fapp.json", C)}
 [os.truncate(f"{HOME}/{x}", i * 3) for i, x in enumerate(cut)]
@@ -401,6 +408,61 @@ except SystemExit as e:
     said = str(e)
 check("never over what is there", "has something in it" in said, said)
 check("loose files are back", open(f"{again}/work/plans/a/b.md").read() == "loose too\n" and open(f"{again}/work/notes.txt").read() == "loose")
+
+# -- a new machine is in its place: there it all comes back by itself, where it was ---------------------
+NEW, THEN, SPARE = f"{T}/new/home/rounak", f"{T}/home-then", f"{sys.executable} -B {os.path.abspath('spare.py')}"
+sh(f"cp -a {HOME} {THEN} && mkdir -p {NEW}/work/plans/a {NEW}/{W}", T)
+os.environ["HOME"] = THEN  # (this home once more, so that what follows finds its own as it was)
+spec = importlib.util.spec_from_file_location("then", "spare.py")
+spec.loader.exec_module(then := importlib.util.module_from_spec(spec))
+os.environ["HOME"], started = HOME, []
+
+
+def at_new(command, f, most, timeout=60, given=b""):
+    if "lend-spare again" in command:
+        return started.append(1) or 0  # (it goes on there by itself; here `go_on` below)
+    command = command.replace("nice -n 19 lend-spare", SPARE)
+    done = subprocess.run(command, shell=True, cwd=NEW, env=os.environ | {"HOME": NEW}, capture_output=True, **({"input": given} if isinstance(given, bytes) else {"stdin": given}))
+    if done.returncode:
+        raise ValueError(done.stderr.decode())
+    f.write(done.stdout[:most])
+    return len(done.stdout[:most])
+
+
+def go_on(kill_at=None):
+    p = subprocess.Popen([*SPARE.split(), "again"], cwd=NEW, env=os.environ | {"HOME": NEW}, start_new_session=True, stderr=subprocess.PIPE)
+    while kill_at and p.poll() is None:
+        with contextlib.suppress(OSError, ValueError), open(f"{NEW}/{spare.LAST}/state.json") as f:
+            if json.load(f).get(kill_at) == "doing":
+                os.killpg(p.pid, signal.SIGKILL)
+    return p.communicate()[1].decode()
+
+
+write("work/plans/a/b.md", "written there since", NEW)
+sh("git init -q report-2 && git init -q lonely && echo mine > lonely/mine", f"{NEW}/work")
+new_one = then.Spare(at_new)
+check("a machine that isn't new is owed nothing", new_one.give_back() is None)
+new_one.fetch()
+check("a new one is owed the work of the last", os.path.exists(f"{THEN}/{K}/owed") and not new_one.trouble, *new_one.trouble)
+said = new_one.give_back()
+check("it gets the copy, and begins", "waiting" in said and started == [1], said)
+check("the chats, where they were", open(f"{NEW}/{W}/moved.jsonl").read() == "x" * 9000 + "\nand on\n" and os.path.exists(f"{NEW}/{W}-byoc/s2/subagents/agent-1.jsonl") and os.path.exists(f"{NEW}/{C}") and not os.path.exists(f"{NEW}/{P}"))
+go_on(kill_at="work%2Fapp")
+check("it is ended in the middle: it says how far it is, and begins again", "coming back" in (said := new_one.give_back()) and len(started) == 2 and os.path.exists(f"{THEN}/{K}/owed"), said)
+wrong = go_on()
+said = new_one.give_back()
+check("all of it is there again but the remotes that are dead", said.startswith("its work is there again") and said.count("NOT whole") == 1 and "work/merged" in said and not wrong and new_one.give_back() is None, said, wrong)
+for x in sorted({*before, *(f"work/{x}" for x in (*new, "second", "a-clone-of-half", "first", "fix", "znew", "outer"))} - {"work/names/a--b", "work/lonely"}):
+    check(f"there as it was: {x}", (a := looks(f"{NEW}/{x}")) == (b := looks(f"{again}/{x}")), b, "---", a)
+check("nothing that was deleted there", not os.path.exists(f"{NEW}/work/names/a--b") and not os.path.exists(f"{NEW}/deleted-there"))
+check("nothing over what is there already", open(f"{NEW}/work/plans/a/b.md").read() == "written there since" and os.listdir(f"{NEW}/work/lonely") != [] and open(f"{NEW}/work/lonely/mine").read() == "mine\n" and not os.path.exists(f"{NEW}/work/lonely/l"))
+check("a loose file that can be run", os.access(f"{NEW}/.cache/claude-ptc/run.sh", os.X_OK) and open(f"{NEW}/work/notes.txt").read() == "loose" and not glob.glob(f"{NEW}/**/*.part", recursive=True))
+new_one.fetch()
+check("and what only it has now is copied again", not new_one.trouble and {"work%2Fapp.bundle", "work%2Fsecond.bundle"} <= {*os.listdir(f"{THEN}/{K}/{spare.MADE}")}, *new_one.trouble)
+for i in range(3):  # (one new machine after another: a copy that went over whole makes room)
+    write(".local/share/lend/machine", str(i) * 32, NEW)
+    new_one.fetch(), write(f"{open(f'{THEN}/{K}/owed').read().removeprefix(THEN + '/')}/given", "x", THEN), os.remove(f"{THEN}/{K}/owed")
+check("there is always room for the next one", not new_one.trouble and open(f"{THEN}/{K}/machine").read() == "2" * 32 and len(glob.glob(f"{THEN}/{K}.*")) == 2, *new_one.trouble)
 
 # -- what a dishonest other side could say ----------------------------------------------------------
 os.makedirs(f"{HOME}/.ssh")

@@ -29,6 +29,10 @@ jobs:
       run: python3 -B test_halts.py 3
     - name: Work that exists only there, and that machine gone
       run: python3 -B test_spare.py
+    - name: The accounts that chats run on, the same on both
+      run: python3 -B test_accounts.py
+    - name: Sign-ins and chats, and another machine in that one's place
+      run: python3 -B test_moving.py
     - name: The connection, and what can go wrong with it
       run: python3 -B test_link.py
     - name: Where a lent browser gets to

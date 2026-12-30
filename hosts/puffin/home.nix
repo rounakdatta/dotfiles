@@ -10,10 +10,10 @@
     borrow.enable = true;
     lend.enable = lib.mkForce false;
 
-    # Its own keys, which open nothing else: one signs commits, one reads
-    # agent-smith. For GitHub itself it has a fine-grained token for the
-    # repositories of work only (`gh auth login --with-token`), never an
-    # ordinary sign-in: that could push to the repositories that run home.
+    # Two keys of its own: one signs commits, one reads agent-smith. For GitHub
+    # itself it has home's `gh` sign-in (Rounak's choice, 30 Dec 2026), which
+    # reaches the repositories that run home as well: rule.md tells agents to
+    # leave those alone.
     git = {
       signing = {
         format = lib.mkForce "ssh";

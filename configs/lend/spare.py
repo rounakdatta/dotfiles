@@ -11,17 +11,21 @@ There, `lend-spare` says what that is, and home (lend.py) fetches what changed, 
 What is gone there goes here after 30 days, a chat never. A new machine there gets a new folder here;
 that of the one before it stays, with a number, until somebody deletes it.
 
+A new machine there also gets it all back by itself, where it was: `give_back` sends the copy of the one before it,
+and `lend-spare again` there makes the folders of it.
+
   lend spare                      what is kept here
   lend spare restore DIR [FROM]   those folders again in DIR, which is new or empty, from this and the
                                   remotes. FROM: the folder of an earlier machine
 """
-import contextlib, fcntl, filecmp, functools, glob, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.parse
+import concurrent.futures, contextlib, ctypes, fcntl, filecmp, functools, glob, hashlib, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, threading, time, urllib.parse
 
 HOME = os.path.expanduser("~")
 TOPS = ("work", ".cache/claude-ptc")  # the notes on work name files in the second
 CHATS = {".claude/projects": re.compile(r"-home-rounak-work[^/]*/.+\.jsonl"), ".codex/sessions": re.compile(r".+\.jsonl")}
 MADE = ".local/share/lend/spare"  # there: the repositories' lists and bundles
 KEPT = f"{HOME}/.local/share/lend/from-there"
+LAST = ".local/share/lend/from-last"  # there: the copy of the machine before it
 SKIP = {"node_modules", ".venv", "venv", "__pycache__", "target", ".terraform", ".next", ".gradle", ".direnv", ".git"}
 BIG = 50 << 20  # larger files are not work
 MOST = 10 << 30  # what all of it may take here (without the chats)
@@ -43,6 +47,16 @@ def room(size=0):
 def force(f):
     """What was written into it is on the disk, and not only on its way there. (Else a hard reset can leave its name with nothing in it.)"""
     f.flush(), os.fsync(f.fileno())
+
+
+def force_all(folder):
+    """The same for everything that was written on that disk, at once: for a thousand small files one by one takes minutes."""
+    at = os.open(folder, os.O_RDONLY)
+    try:
+        if ctypes.CDLL(None, use_errno=True).syncfs(at):
+            raise OSError(ctypes.get_errno(), "syncfs")
+    finally:
+        os.close(at)
 
 
 def write(path, content):
@@ -356,6 +370,7 @@ class Spare:
     def __init__(self, receive):
         self.receive, self.has = receive, {}  # name -> size, time, when it was last there, whether it can be run
         self.came, self.trouble = 0, []  # bytes, and what could not be kept, last time
+        self.lots, self.lot = {}, (None, {})  # name -> those it comes with, and the lot that is here: {name: (when it changed, its size, where it is)}
 
     def fetch(self):
         """Brings what changed. Returns how many files came."""
@@ -369,6 +384,7 @@ class Spare:
             self.from_machine(json.loads(said.readline() or "0"))
             self.has = listed()
             takes = sum(x[0] for n, x in self.has.items() if not is_chat(n))
+            self.plan(said)
             try:
                 for line in said:
                     last = line = json.loads(line)
@@ -407,8 +423,67 @@ class Spare:
                 else:
                     self.wrong("its list was cut off")
             finally:
+                self.leave()
                 write(f"{KEPT}/list.json", json.dumps(self.has))
         return files
+
+    def plan(self, said):
+        """Thousands of small files come in lots: a question for each of them would take longer than they do."""
+        start, lot, bytes_, words = said.tell(), [], 0, 0
+        self.lots, self.lot = {}, (None, {})
+        for line in said:
+            try:
+                name, size, changed, _ = announced(json.loads(line))
+            except ValueError:  # (that is said later)
+                continue
+            if is_chat(name) or size > 1 << 20 or self.has.get(name, [])[:2] == [size, changed]:
+                continue
+            if len(lot) >= 1000 or bytes_ + size > 16 << 20 or words + len(name) > 60_000:
+                lot, bytes_, words = [], 0, 0
+            lot.append(name)
+            self.lots[name], bytes_, words = lot, bytes_ + size, words + len(shlex.quote(name)) + 1
+        said.seek(start)
+
+    def from_lot(self, name, size, changed):
+        """Where it is, with the others of its lot, or None: then it has to come alone."""
+        lot = self.lots.get(name, ())
+        if len(lot) < 2:
+            return None
+        if self.lot[0] is not lot:
+            self.leave()
+            self.lot, out = (lot, {}), io.BytesIO()
+            with contextlib.suppress(ValueError, tarfile.TarError, OverflowError):
+                self.receive(f"tar --no-recursion --ignore-failed-read --warning=no-failed-read -cf - -- {shlex.join(lot)} 2> /dev/null; :", out, (16 << 20) + len(lot) * 4096 + (1 << 20), 900)
+                out.seek(0)
+                with tarfile.open(fileobj=out) as tar:
+                    for m in tar:
+                        if m.isreg() and m.size <= 1 << 20 and m.name not in self.lot[1] and (content := tar.extractfile(m)):
+                            with tempfile.NamedTemporaryFile(dir=KEPT, delete=False) as f:
+                                self.lot[1][m.name] = int(m.mtime), m.size, f.name
+                                f.write(content.read())
+            force_all(KEPT)
+        at, its, path = self.lot[1].get(name, (0, 0, None))
+        if (at, its) != (changed // 10**9, size):
+            return None
+        del self.lot[1][name]
+        self.came += size
+        return path
+
+    def leave(self):
+        """What came with a lot and was not wanted after all."""
+        for _, _, path in self.lot[1].values():
+            os.remove(path)
+        self.lot = None, {}
+
+    def by_itself(self, name, size):
+        with tempfile.NamedTemporaryFile(dir=KEPT, delete=False) as f:
+            try:
+                self.came += self.receive(f"head -c {size} -- {shlex.quote(name)}", f, size)
+                force(f)
+            except BaseException:
+                os.remove(f.name)
+                raise
+        return f.name
 
     def wrong(self, what):
         self.trouble += [re.sub(r"[^ -~]", "?", str(what))[:300]] if len(self.trouble) < 20 else []
@@ -425,12 +500,55 @@ class Spare:
             old = ""
         if old and old != new:
             free = [x for x in (f"{KEPT}.1", f"{KEPT}.2") if not os.path.exists(x)]
+            if not free and (went := sorted((x for x in earlier() if os.path.exists(f"{x}/given")), key=os.path.getmtime)):
+                shutil.rmtree(went[0])  # (the machine after it got all of it)
+                free = went[:1]
             if not free:
                 raise ValueError(f"another new machine there, and the copies of two earlier ones are here. Delete {KEPT}.1 or .2 if nobody needs it, else nothing more is kept")
             os.rename(KEPT, free[0])
             os.makedirs(KEPT)
+            write(f"{KEPT}/owed", free[0])
         if old != new:
             write(f"{KEPT}/machine", new)
+
+    def says(self, command, timeout=60, given=b""):
+        out = io.BytesIO()
+        self.receive(command, out, 1 << 20, timeout, given)
+        return out.getvalue().decode(errors="replace")
+
+    def give_back(self):
+        """To a new machine: the chats and the work of the one before it. Call it now and then: it says how far that is, or None if nothing is owed."""
+        try:
+            with open(f"{KEPT}/owed") as f:
+                old = f.read()
+        except FileNotFoundError:
+            return None
+        said = self.says(f"cat {LAST}/said 2> /dev/null; :").strip().split("\n")
+        if said == [""] and os.path.isdir(old):
+            def send(folder, names, command):
+                with tempfile.TemporaryFile(dir=os.path.dirname(KEPT)) as listing:
+                    listing.write("".join(f"{x}\0" for x in names).encode(errors="surrogateescape"))
+                    listing.seek(0)
+                    p = subprocess.Popen(["nice", "-n", "19", "tar", "-C", folder, "--null", "--no-recursion", "--ignore-failed-read", "--warning=no-failed-read", "-cf", "-", "-T", "-"], stdin=listing, stdout=subprocess.PIPE)
+                try:
+                    self.says(command, 6 * 3600, p.stdout)
+                finally:
+                    p.stdout.close()
+                    if p.wait():
+                        raise ValueError(f"tar ended with {p.returncode}")
+            chats = [n for n in listed(old) if is_chat(n)]
+            for folder in (HOME, old):  # (where a chat went on in both places, both have it: here it may be longer)
+                send(folder, [n for n in chats if os.path.isfile(f"{folder}/{n}")], "cd && umask 077 && tar --skip-old-files -xf -")
+            files = [os.path.relpath(f"{d}/{f}", old) for d, _, fs in os.walk(old) for f in fs]
+            send(old, [n for n in files if not is_chat(n)], f"cd && umask 077 && rm -rf {LAST}.new && mkdir -p {LAST}.new && tar -C {LAST}.new -xf - && echo waiting > {LAST}.new/said && mv -T {LAST}.new {LAST}")
+            said = ["waiting"]
+        if said[-1] == "all of it" or "not whole" in said[-1] or not os.path.isdir(old):
+            if os.path.isdir(old):
+                write(f"{old}/given", "\n".join(said))
+            os.remove(f"{KEPT}/owed")
+            return "its work is there again: " + ("all of it" if said[-1] == "all of it" else "\n  ".join(x for x in said if "whole" in x))
+        self.says("cd && { nohup nice -n 5 lend-spare again > /dev/null 2>&1 < /dev/null & } && :")  # (one at a time: another one ends at once)
+        return f"the work of the machine before it is coming back: {said[-1]}"
 
     def aside(self, path):
         """Something else has this name now. What is here under it gets another one, and goes when its 30 days are over."""
@@ -475,16 +593,14 @@ class Spare:
                 return
             path = f"{KEPT}/{name}"  # it went on in both places: both stay
             os.makedirs(os.path.dirname(path), exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=KEPT, delete=False) as f:
-            try:
-                self.came += self.receive(f"head -c {size} -- {shlex.quote(name)}", f, size)
-                force(f)
-                os.fchmod(f.fileno(), 0o700 if runs and not is_chat(name) else 0o600)
-                os.utime(f.name, ns=(changed, changed))
-                os.replace(f.name, path)
-            finally:
-                if os.path.exists(f.name):
-                    os.remove(f.name)
+        here = self.from_lot(name, size, changed) or self.by_itself(name, size)
+        try:
+            os.chmod(here, 0o700 if runs and not is_chat(name) else 0o600)
+            os.utime(here, ns=(changed, changed))
+            os.replace(here, path)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(here)
 
     def goes_on(self, name, path, have, size, changed):
         """A chat only ever grows, so its new end is enough. False: these two are not the same chat any more."""
@@ -613,6 +729,86 @@ def again(about, kept, to, others):
     return missing
 
 
+def go_on(source):
+    """There, on a machine that is new: the work of the one before it, where it was, out of its copy. What is here already stays.
+    It may be ended at any time, and goes on from there."""
+    only = open(f"{source}.lock", "w")
+    try:
+        fcntl.flock(only, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    has, said, state = listed(source), [], {}
+    with contextlib.suppress(FileNotFoundError, ValueError), open(f"{source}/state.json") as f:
+        state = json.load(f)
+    lock, others = threading.Lock(), []
+
+    def say(words):
+        with lock:
+            said.append(re.sub(r"[^ -~]", "?", str(words)))
+            write(f"{source}/said", "\n".join(said) + "\n")
+
+    def mark(name, how):
+        with lock:
+            state[name] = how
+            write(f"{source}/state.json", json.dumps(state))
+
+    was_there = lambda name: name not in has or has[name][2] >= has.get(ALL, [0, 0, 0])[2]  # (and not deleted before the end)
+    say("the loose files")
+    for top in TOPS:
+        for folder, _, files in os.walk(f"{source}/{top}"):
+            for path in (f"{folder}/{f}" for f in files):
+                name = os.path.relpath(path, source)
+                if was_there(name) and not os.path.lexists(f"{HOME}/{name}"):
+                    os.makedirs(os.path.dirname(f"{HOME}/{name}"), exist_ok=True)
+                    shutil.copy2(path, f"{HOME}/{name}.part", follow_symlinks=False)
+                    os.replace(f"{HOME}/{name}.part", f"{HOME}/{name}")
+
+    def one(path):
+        name = os.path.basename(path)[:-5]
+        if isinstance(state.get(name), list):
+            return state[name]
+        title = urllib.parse.unquote(name)
+        try:
+            with open(path) as f:
+                about = json.load(f)
+            folders = [os.path.normpath(f"{HOME}/{'outside' if c['path'].startswith('/') else ''}/{c['path']}") for c in about["checkouts"]]
+            if any(not x.startswith(f"{HOME}/") for x in folders):
+                raise ValueError("it leads out of my home")
+            if state.get(name) == "doing":  # it was ended in the middle of this one, so what there is of it is only mine
+                for x in folders:
+                    shutil.rmtree(x, ignore_errors=True)
+            elif os.path.isdir(folders[0]) and (os.path.exists(f"{folders[0]}/.git") or os.path.exists(f"{folders[0]}/HEAD")):
+                return mark(name, []) or []
+            mark(name, "doing")
+            missing = again(about, f"{path[:-5]}.bundle", HOME, others)
+        except (ValueError, LookupError, TypeError, AttributeError, OSError) as e:
+            missing = [f"{type(e).__name__}: {e}"]
+        mark(name, missing)
+        say(f"{title}{'' if not missing else ': NOT whole: ' + '; '.join(missing)[:600]}")
+        return missing
+
+    todo = [x for x in lists(source) if was_there(os.path.relpath(x, source))]
+    far = [x for x in todo if not alone(x)]
+    with concurrent.futures.ThreadPoolExecutor(6) as several:
+        wrong = [bool(x) for x in several.map(one, far)]
+    wrong += [bool(one(x)) for x in todo if x not in far]
+    say(f"{sum(wrong)} of {len(wrong)} are not whole. What is missing may still be in {source}/{MADE}" if any(wrong) else "all of it")
+
+
+def alone(path):
+    """Has it no remote? Then it may be a clone of another folder there, so that one comes first."""
+    with contextlib.suppress(OSError, ValueError, LookupError, TypeError, AttributeError), open(path) as f:
+        return not any(map(elsewhere, json.load(f)["remotes"].values()))
+    return True
+
+
+def lists(source):
+    """That of every repository. (Not with a glob: it passes over names with a dot in front, and .cache/claude-ptc has one.)"""
+    with contextlib.suppress(FileNotFoundError):
+        return [f"{source}/{MADE}/{x}" for x in sorted(os.listdir(f"{source}/{MADE}")) if x.endswith(".json")]
+    return []
+
+
 def earlier():
     return [x for x in (f"{KEPT}.1", f"{KEPT}.2") if os.path.isdir(x)]
 
@@ -635,14 +831,8 @@ def restore(to, source=KEPT):
                 os.makedirs(os.path.dirname(f"{into(name)}/{name}"), exist_ok=True)
                 shutil.copy2(path, f"{into(name)}/{name}", follow_symlinks=False)
 
-    def alone(path):
-        """Has it no remote? Then it may be a clone of another folder there, so that one comes first."""
-        with contextlib.suppress(OSError, ValueError, LookupError, TypeError, AttributeError), open(path) as f:
-            return not any(map(elsewhere, json.load(f)["remotes"].values()))
-        return True
-
     others = []
-    for path in sorted(glob.glob(f"{glob.escape(source)}/{MADE}/*.json"), key=lambda x: (alone(x), x)):
+    for path in sorted(lists(source), key=lambda x: (alone(x), x)):
         where = into(os.path.relpath(path, source))
         print(urllib.parse.unquote(os.path.basename(path)[:-5]) + " (deleted there)" * (where == apart), flush=True)
         try:
@@ -678,4 +868,4 @@ def show():
 
 
 if __name__ == "__main__":
-    there()
+    go_on(f"{HOME}/{LAST}") if sys.argv[1:] == ["again"] else there()
