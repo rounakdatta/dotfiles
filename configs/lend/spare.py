@@ -40,6 +40,19 @@ def room(size=0):
     return disk.free - size > min(FREE, disk.total // 10)
 
 
+def force(f):
+    """What was written into it is on the disk, and not only on its way there. (Else a hard reset can leave its name with nothing in it.)"""
+    f.flush(), os.fsync(f.fileno())
+
+
+def write(path, content):
+    """In one move: whatever happens, there is what was there before, or this."""
+    with open(f"{path}.new", "w") as f:
+        f.write(content)
+        force(f)
+    os.replace(f"{path}.new", path)
+
+
 def run(folder, *args, given=b"", env=ENV):
     done = subprocess.run(["git", "-C", folder, *args], capture_output=True, input=given, env=env)
     if done.returncode < 0:  # (when there is too little memory, say. Then what it did not print is no answer)
@@ -222,11 +235,11 @@ def bundle(repository, checkouts, made, trouble):
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(f"{out}.bundle")
             elif not os.path.exists(f"{out}.bundle") or not filecmp.cmp(f"{copy}/new", f"{out}.bundle", shallow=False):
+                with open(f"{copy}/new", "rb") as f:
+                    force(f)
                 os.replace(f"{copy}/new", f"{out}.bundle")
     if about != before:
-        with open(f"{out}.new", "w") as f:
-            json.dump(about, f, indent=1)
-        os.replace(f"{out}.new", f"{out}.json")
+        write(f"{out}.json", json.dumps(about, indent=1))
 
 
 def pack(repository, copy, far, remote, mine, tips):
@@ -264,9 +277,7 @@ def machine():
     """What tells this machine, and this disk of it, from the one that home may have had to do with before."""
     path = f"{HOME}/{os.path.dirname(MADE)}/machine"
     if not os.path.exists(path):
-        with open(f"{path}.new", "w") as f:
-            f.write(os.urandom(16).hex())
-        os.replace(f"{path}.new", path)
+        write(path, os.urandom(16).hex())
     with open(path) as f:
         return f.read()
 
@@ -333,9 +344,10 @@ def is_chat(name):
     return name.startswith(tuple(f"{x}/" for x in CHATS))
 
 
-def has_it(name):
-    """Is what came once still here? (A chat may have been deleted here, on purpose.)"""
-    return is_chat(name) or os.path.isfile(f"{KEPT}/{name}")
+def has_it(name, size):
+    """Is what came once still here, all of it? (A chat may have been deleted here, on purpose, or it went on.)"""
+    here = [os.path.getsize(x) for x in (f"{KEPT}/{name}", f"{HOME}/{name}")[:1 + is_chat(name)] if os.path.isfile(x)]
+    return (not here or max(here) >= size) if is_chat(name) else here == [size]
 
 
 class Spare:
@@ -369,7 +381,7 @@ class Spare:
                         name, size, changed, runs = announced(line)
                         if had := self.has.get(name):
                             had[2] = start  # (it is still there, whether or not it can be brought)
-                        if not had or had[:2] + had[3:] != [size, changed, runs] or not has_it(name):
+                        if not had or had[:2] + had[3:] != [size, changed, runs] or not has_it(name, size):
                             if name.startswith(f"{MADE}/") and f"{os.path.splitext(name)[0]}.bundle" in failed:
                                 continue  # (a list is of no use with another bundle than its own)
                             if not room(size):
@@ -395,9 +407,7 @@ class Spare:
                 else:
                     self.wrong("its list was cut off")
             finally:
-                with open(f"{KEPT}/list.json.new", "w") as f:
-                    json.dump(self.has, f)
-                os.replace(f"{KEPT}/list.json.new", f"{KEPT}/list.json")
+                write(f"{KEPT}/list.json", json.dumps(self.has))
         return files
 
     def wrong(self, what):
@@ -420,9 +430,7 @@ class Spare:
             os.rename(KEPT, free[0])
             os.makedirs(KEPT)
         if old != new:
-            with open(f"{KEPT}/machine.new", "w") as f:
-                f.write(new)
-            os.replace(f"{KEPT}/machine.new", f"{KEPT}/machine")
+            write(f"{KEPT}/machine", new)
 
     def aside(self, path):
         """Something else has this name now. What is here under it gets another one, and goes when its 30 days are over."""
@@ -470,7 +478,7 @@ class Spare:
         with tempfile.NamedTemporaryFile(dir=KEPT, delete=False) as f:
             try:
                 self.came += self.receive(f"head -c {size} -- {shlex.quote(name)}", f, size)
-                f.flush()
+                force(f)
                 os.fchmod(f.fileno(), 0o700 if runs and not is_chat(name) else 0o600)
                 os.utime(f.name, ns=(changed, changed))
                 os.replace(f.name, path)
@@ -494,6 +502,7 @@ class Spare:
                     if f.tell() != have:  # it goes on here as well, just now
                         return False
                     shutil.copyfileobj(new, f)
+                    force(f)
                 os.utime(path, ns=(changed, changed))
         return True
 

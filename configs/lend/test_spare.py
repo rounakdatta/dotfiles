@@ -307,6 +307,23 @@ if os.getuid():
     check("a folder that can't be read is said", "plans/closed: Permission denied" in " ".join(kept.trouble), *kept.trouble)
     os.chmod(f"{THERE}/work/plans/closed", 0o755), shutil.rmtree(f"{THERE}/work/plans/closed"), kept.fetch()
 
+# A hard reset takes away what is not on the disk yet, so nothing gets its name before it is. And what one left half empty here comes again.
+C = ".codex/sessions/2026/12/29/r.jsonl"
+forced, named, usual = set(), {}, (os.fsync, os.replace)
+os.fsync = lambda fd: (forced.add(os.readlink(f"/proc/self/fd/{fd}")), usual[0](fd))[1]
+os.replace = lambda a, b: (named.update({os.path.basename(b): a in forced}), usual[1](a, b))[1]
+write("work/app/n e w", "once more"), write("work/plans/z", "z again"), write(C, home(C) + "and on\n"), os.remove(f"{HOME}/{K}/machine")
+in_here()
+os.fsync, os.replace = usual
+check("what gets a name is on the disk", all(named.values()) and {*named} >= {"work%2Fapp.bundle", "work%2Fapp.json", "list.json", "machine", "z"} and f"{HOME}/{C}" in forced and home(C).endswith("and on\n") and not kept.trouble, named, *kept.trouble)
+cut = {x: open(f"{HOME}/{x}", "rb").read() for x in (f"{K}/work/plans/z", f"{K}/{spare.MADE}/work%2Fapp.bundle", f"{K}/{spare.MADE}/work%2Fapp.json", C)}
+[os.truncate(f"{HOME}/{x}", i * 3) for i, x in enumerate(cut)]
+kept.fetch()
+check("what a hard reset cut here comes again", cut == {x: open(f"{HOME}/{x}", "rb").read() for x in cut} and not kept.trouble, *kept.trouble)
+os.remove(f"{HOME}/{C}"), kept.fetch()
+check("a chat that somebody deleted here does not", home(C) is None and not kept.trouble, *kept.trouble)
+write(C, cut[C].decode(), HOME)
+
 # Checkouts that `git worktree list` does not name.
 sh("mv busy-2 busy-moved && cp -r busy-moved busy-copied", f"{THERE}/work")
 sh(f"git clone -q --separate-git-dir {THERE}/elsewhere/apart.git hub:app.git apart && git -C apart worktree add -q ../apart-2 -b apart-2", f"{THERE}/work")
