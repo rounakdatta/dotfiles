@@ -369,6 +369,10 @@ def empty(*files):
         os.chmod(x, 0o644), open(x, "w").close()
 
 
+for side in (home, away):  # (or git may pack what we are about to break)
+    git(side, "config", "gc.auto", "0")
+    while os.path.exists(f"{side.copy}/gc.pid"):
+        time.sleep(.1)
 for what, breaks in {"the newest commit's number is gone": lambda s: empty(f"{s.copy}/refs/heads/main"), "the newest object is empty": lambda s: empty(newest_file(s)),
                      "all the older ones are": lambda s: empty(*old_ones(s)), "a commit is gone again": back_by_one, "all of it is gone": lambda s: shutil.rmtree(s.copy),
                      "its folder is empty": lambda s: (shutil.rmtree(s.copy), os.makedirs(s.copy))}.items():
@@ -425,6 +429,20 @@ for side, lock in ((home, "HEAD.lock"), (home, "refs/heads/main.lock"), (away, "
     again = notes.Notes(side.live, side.kept)
     again.take()
     check("and at once by one that starts anew", not again.wrong, again.wrong)
+
+# A hard reset takes away what is not on the disk yet. So first the note is there, then the commit, and then what we saw.
+steps, usual = [], (os.fsync, os.replace, notes.git)
+os.fsync = lambda fd: (steps.append(f"{os.path.basename(os.readlink(f'/proc/self/fd/{fd}'))} is there"), usual[0](fd))[1]
+os.replace = lambda a, b: (steps.append(f"saw {os.path.basename(b)}"), usual[1](a, b))[1]
+notes.git = lambda folder, *a, **more: (steps.append(a[0]), usual[2](folder, *a, **more))[1]
+write(home, "durable.md", "x\n"), home.take()
+here, steps[:] = list(steps), []
+git(home, "push", "-q", away.copy, "+main:refs/heads/from-home"), away.merge("from-home")
+os.fsync, os.replace, notes.git = usual
+order = lambda what, *names: sorted(names, key=what.index) == list(names) if {*names} <= {*what} else False
+check("a note is on the disk before the commit that has it", order(here, "durable.md is there", "live is there", "update-ref", "saw durable.md"), here)
+check("and one that comes in, before we count on it", order(steps, "update-ref", ".durable.md.new is there", "live is there", "saw durable.md"), steps)
+settled()
 
 # What can't be merged is said, and tried again.
 home.merge("refs/remotes/nowhere")

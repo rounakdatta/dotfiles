@@ -18,7 +18,7 @@ copy (KEPT/notes/NAME) as well, on both computers.
 Only one side talks to the other (lend.py). There, `lend-notes` waits for its questions on stdin for as
 long as the connection stands, so that it remembers which notes it changed a while ago.
 """
-import contextlib, ctypes, fcntl, glob, os, re, shutil, stat, subprocess, sys, tempfile, time
+import contextlib, ctypes, errno, fcntl, glob, os, re, shutil, stat, subprocess, sys, tempfile, time
 
 LIVE = os.path.expanduser("~/.claude/projects")
 KEPT = os.path.expanduser(os.environ.get("LEND_KEPT", "~/.local/share/lend"))
@@ -35,9 +35,11 @@ ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/de
 BYTES = {"encoding": "utf8", "errors": "surrogateescape"}  # (so that what isn't UTF-8 comes out as it went in)
 
 
-def git(folder, *args, given=""):
+def git(folder, *args, given="", plain=False):
     done = subprocess.run(["git", "-C", folder, *args], input=given.encode(**BYTES), capture_output=True, env=ENV)
-    done.stdout, done.stderr = done.stdout.decode(**BYTES), done.stderr.decode(errors="replace")
+    if done.returncode < 0:  # (when there is too little memory, say. That tells us nothing about the repository, nor whether it was done)
+        raise ChildProcessError(errno.ECHILD, f"git {args[0]} was killed")
+    done.stdout, done.stderr = done.stdout if plain else done.stdout.decode(**BYTES), done.stderr.decode(errors="replace")
     return done
 
 
@@ -96,11 +98,20 @@ def swap(a, b):
         raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), b)
 
 
+def beside(path):
+    """A name for a new file, with nothing there. (What one that was killed left may be the note itself under a second name: to write in it is
+    to write in the note, and to give the note that name does nothing.)"""
+    new = f"{os.path.dirname(path)}/.{os.path.basename(path)}.new"
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(new)
+    return new
+
+
 def put(path, content, sure=False):
     """A new file beside it with this. `sure`: it is on the disk, too, and not only on its way there."""
-    new = f"{os.path.dirname(path)}/.{os.path.basename(path)}.new"
+    new = beside(path)
     try:
-        with open(new, "w", newline="", **BYTES) as f:
+        with open(new, "x", newline="", **BYTES) as f:
             f.write(content)
             if sure:
                 f.flush(), os.fsync(f.fileno())
@@ -129,6 +140,7 @@ class Seen(dict):
         self.folder, self.new, self.had = folder, set(), {}
         if not known(self.about("at")):
             shutil.rmtree(folder, ignore_errors=True)
+            self.had = {}
         os.makedirs(folder, exist_ok=True)
         for f in os.listdir(folder):
             if f.endswith(".md"):
@@ -205,15 +217,19 @@ class Notes:
     def mark(self):
         try:
             return os.getxattr(self.live, MARK).decode(errors="replace")
-        except OSError:
+        except OSError as e:
+            if e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.ENOENT):
+                raise
             return ""
 
     def begin(self):
         """Reads the copy, or makes one. What a hard reset left of it may not be readable: then it begins anew, and the notes themselves are still here."""
         for last in (False, True):
             if not os.path.exists(f"{self.copy}/HEAD"):
+                if os.path.exists(self.copy):
+                    self.aside("it has no HEAD")
                 new = f"{self.copy}.new"
-                shutil.rmtree(new, ignore_errors=True), shutil.rmtree(self.copy, ignore_errors=True), os.makedirs(new)
+                shutil.rmtree(new, ignore_errors=True), os.makedirs(new)
                 for args in (["init", "-q", "--bare", "-b", "main"], ["config", "core.fsync", "all"]):
                     if (done := git(new, *args)).returncode:
                         raise ValueError(f"git {args[0]}: {done.stderr.strip()[-200:]}")
@@ -221,17 +237,25 @@ class Notes:
                 with open(f"{new}/info/attributes", "w") as f:
                     f.write("*.md merge=union\n")
                 os.rename(new, self.copy)
-            self.unlock(0)
+            self.unlock(60 if self.newest else 0)  # (when we just start, no git of ours is at work)
             self.blobs, self.theirs, self.still, self.changed = {}, {}, {}, False
             try:
                 self.read()
                 break
             except ValueError as e:
-                if last:
+                if last or not self.damaged():
                     raise
                 self.aside(str(e))
         self.seen = Seen(f"{self.copy}/seen", lambda at: at and self.newest and not git(self.copy, "merge-base", "--is-ancestor", at, self.newest).returncode)
-        git(self.copy, "gc", "--auto", "-q")
+        self.tidy()
+
+    def tidy(self):
+        with contextlib.suppress(OSError):  # (it can wait)
+            git(self.copy, "gc", "--auto", "-q")
+
+    def damaged(self):
+        done = git(self.copy, "fsck", "--no-dangling", "--no-progress")
+        return done.returncode and (done.stderr or "git fsck")
 
     def aside(self, why):
         self.wrong.append(f"what is kept here is damaged, so it begins anew: {why.strip()[-200:]}")
@@ -243,11 +267,16 @@ class Notes:
         self.wrong = []
         try:
             self.ready()
-            if (done := git(self.copy, "fsck", "--no-dangling", "--no-progress")).returncode:
-                self.aside(done.stderr)
+            if why := self.damaged():
+                self.aside(why)
         except (OSError, ValueError) as e:
-            self.wrong.append(str(e))
+            self.fails(e)
         return self.newest
+
+    def fails(self, e, what=""):
+        """Next time it goes on from what is on the disk, as after a start: what we know by heart may be half of it."""
+        self.wrong.append(f"{what}{e}")
+        self.seen = None
 
     def unlock(self, older):
         """A git that was killed leaves its lock, and every later one stops at it."""
@@ -269,11 +298,11 @@ class Notes:
                 if self.blobs.get(name) != blobs[name] and int(about.split()[3]) <= LARGEST:
                     new[name] = None
         if new:
-            done, at = subprocess.run(["git", "-C", self.copy, "cat-file", "--batch"], input="".join(f"{blobs[f]}\n" for f in new).encode(), capture_output=True, env=ENV), 0
+            done, at = git(self.copy, "cat-file", "--batch", given="".join(f"{blobs[f]}\n" for f in new), plain=True), 0
             for f in new:
                 about, _, _ = done.stdout[at:at + 200].partition(b"\n")
                 if not re.fullmatch(rb"[0-9a-f]+ blob \d+", about):
-                    raise ValueError(f"{f} can't be read: {(about or done.stderr).decode(errors='replace')[:200]}")
+                    raise ValueError(f"{f} can't be read: {about.decode(errors='replace')[:200] or done.stderr[:200]}")
                 start = at + len(about) + 1
                 at = start + int(about.split()[2]) + 1
                 new[f] = done.stdout[start:at - 1].decode(**BYTES).replace("\0", "")
@@ -404,24 +433,35 @@ class Notes:
 
     def give(self, f, here, live, new):
         """`new` comes in the live note's place (None: it goes), whatever is there by now. False: somebody made or deleted it just then."""
-        away = f"{os.path.dirname(here)}/.{f}.new"
         try:
+            away = beside(here) if new is None else put(here, new, sure=True)
             if new is None:
                 os.rename(here, away)
             else:
-                put(here, new, sure=True)
                 swap(away, here) if live is not None else os.link(away, here)
             if live is not None:
                 self.taken.setdefault(f, []).append([open(away, "rb"), live, time.time()])
         except (FileNotFoundError, FileExistsError):
             return False
         finally:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(away)
+            beside(here)  # (nothing is left there)
         return True
+
+    def flush(self):
+        """What we saw in the live folder is on its disk before we write down that we saw it. (Else a hard reset could take a line
+        out of a note but not out of the copy, and that would look as if somebody had deleted it.)"""
+        for path in (*(f"{self.live}/{f}" for f in self.seen.new if f in self.seen), self.live):
+            with contextlib.suppress(FileNotFoundError):
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
 
     def save(self):
         """What is new goes into a commit, and only then counts as seen. (If it can't, it is still in the live notes, and comes next time.)"""
+        if self.changed or self.seen.new:
+            self.flush()
         if self.changed:
             new, folder = [f for f, blob in self.blobs.items() if not blob], f"{self.copy}/new"
             shutil.rmtree(folder, ignore_errors=True), os.makedirs(folder)
@@ -443,7 +483,7 @@ class Notes:
         self.git("update-ref", "refs/heads/main", commit, self.newest or "0" * len(commit))
         self.newest, self.points = commit, self.points + 1
         if self.points % 100 == 0:
-            git(self.copy, "gc", "--auto", "-q")
+            self.tidy()
 
     def take(self):
         """The live folder's changes go into the copy, as a commit. Returns the newest one ("": there is none)."""
@@ -454,7 +494,7 @@ class Notes:
             self.exchange()
             self.save()
         except (OSError, ValueError) as e:  # (the next time does it all)
-            self.wrong.append(str(e))
+            self.fails(e)
         return self.newest
 
     def merge(self, ref):
@@ -466,7 +506,7 @@ class Notes:
                 raise ValueError("what is new here could not be saved yet, so it waits")
             self.join(self.git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}"))
         except (OSError, ValueError) as e:
-            self.wrong.append(f"the other side's did not come in: {e}")
+            self.fails(e, "the other side's did not come in: ")
         said = self.wrong
         self.take()
         self.wrong = said + self.wrong

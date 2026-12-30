@@ -1,7 +1,9 @@
 """python3 test_halts.py [one in]: the exchange of notes ends at each of its steps, or at one in so many of them.
 
 Once by a kill of both sides, which then start anew from what is on their disks. Once by a full disk, which has
-room again a round later. Nothing may be lost, nothing deleted may come back, and both must end up the same.
+room again a round later. And twice only that step fails, and both go on: it did not happen, or it did and they are
+told that it didn't (a git that was killed, before its work or after it). Nothing may be lost, nothing deleted may
+come back, and both must end up the same.
 """
 import itertools, os, shutil, subprocess, sys, tempfile
 
@@ -9,7 +11,7 @@ import notes
 
 EVERY = int((sys.argv[1:] or ["1"])[0])
 T = tempfile.mkdtemp()
-real = {(where, what): getattr(where, what) for where, what in ((notes, "git"), (notes, "swap"), (notes, "put"), (subprocess, "run"), (shutil, "rmtree"), *((os, x) for x in ("replace", "rename", "link", "remove", "makedirs", "setxattr")))}
+real = {(where, what): getattr(where, what) for where, what in ((notes, "git"), (notes, "swap"), (notes, "put"), (subprocess, "run"), (shutil, "rmtree"), *((os, x) for x in ("replace", "rename", "link", "remove", "makedirs", "setxattr", "fsync")))}
 WRITES = {"hash-object", "mktree", "commit-tree", "update-ref", "merge-tree", "init", "config", "gc", "fetch", "push", "merge-file"}
 want, bad = {}, []
 
@@ -25,18 +27,21 @@ def sync(home, away):
     for side, *what in ((home, "fetch", "-q", away.copy, "+main:refs/remotes/away"), (home, "push", "-q", away.copy, "+main:refs/heads/from-home")):
         if what[0] == "fetch" and not there:
             continue
-        if notes.git(side.copy, *what).returncode:
+        try:
+            if notes.git(side.copy, *what).returncode:
+                return
+        except OSError:
             return
         home.merge("refs/remotes/away") if what[0] == "fetch" else away.merge("from-home")
 
 
 def halting(at, how):
-    """From the step `at` on (they are counted from 0) nothing works any more. Returns what counts them."""
+    """From the step `at` on (they are counted from 0) nothing works any more, or only that one doesn't. Returns what counts them."""
     count = itertools.count()
 
     def around(where, what):
         def step(*args, **more):
-            if next(count) < at:
+            if (now := next(count)) < at or now > at and how in (refused, unheard):
                 return real[where, what](*args, **more)
             return how(what, args, more, real[where, what])
         setattr(where, what, step)
@@ -53,9 +58,20 @@ def full(what, args, more, go):
     """No space for anything new. What is there can still be read, moved and removed."""
     if what == "git" and args[1] in WRITES:
         return subprocess.CompletedProcess(args, 128, "", "fatal: write error: No space left on device")
-    if what in ("put", "makedirs", "link"):
+    if what in ("put", "makedirs", "link", "fsync"):
         raise OSError(28, "No space left on device")
     return go(*args, **more)
+
+
+def refused(what, args, more, go):
+    raise OSError(12, "Cannot allocate memory") if what in ("git", "run") else OSError(5, "Input/output error")
+
+
+def unheard(what, args, more, go):
+    done = go(*args, **more)
+    if what == "run":
+        done.returncode, done.stdout = -9, b""
+    return done
 
 
 def again():
@@ -74,7 +90,11 @@ def changes(home, away, i):
         write(side, "both.md", f"{x} {i}\n", "a"), want["both.md"].add(f"{x} {i}")
         write(side, f"{x}{i}.md", f"new {i}\n"), want.update({f"{x}{i}.md": {f"new {i}"}})
         if f"{x}{i - 1}.md" in want:
-            os.remove(f"{side.live}/{x}{i - 1}.md"), want.pop(f"{x}{i - 1}.md")
+            write(away if side is home else home, f"{x}{i - 1}.md", f"and {i}\n", "a"), want[f"{x}{i - 1}.md"].add(f"and {i}")
+        for old in (f"{x}{i - 2}.md", f"{x}{i - 3}-not.md"):
+            if old in want:
+                os.remove(f"{side.live}/{old}"), want.pop(old)
+        write(side, f"{x}{i}-not.md", f"new {i}\n"), want.update({f"{x}{i}-not.md": {f"new {i}"}})  # (nobody writes in this one)
     with open(f"{home.live}/reworded.md") as f:
         lines = f.read().splitlines()
     lines[i % len(lines)] = f"line {i % len(lines)}, now {i}"
@@ -94,7 +114,7 @@ home.ready(), away.ready()
 want["both.md"], want["reworded.md"] = {"old"}, {f"line {i}" for i in range(9)}
 write(home, "both.md", "old\n"), write(home, "reworded.md", "".join(f"line {i}\n" for i in range(9)))
 i = 0
-for how in (killed, full):
+for how in (killed, full, refused, unheard):
     for _ in range(3):
         sync(home, away)
     for at in itertools.count(0, EVERY):
