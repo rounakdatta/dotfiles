@@ -101,12 +101,13 @@ class Service(socketserver.BaseRequestHandler):
 
 provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
 service = socketserver.ThreadingTCPServer(("127.0.0.1", MY_SERVICE), Service)
-[threading.Thread(target=x.serve_forever, daemon=True).start() for x in (provider, service)]
+plug = socketserver.ThreadingUnixStreamServer(f"{T}/mine.sock", Service)
+[threading.Thread(target=x.serve_forever, daemon=True).start() for x in (provider, service, plug)]
 write(f"{HOME}/.config/one.json", json.dumps({"every": 1, "disk": "lend/disk"}))
 write(f"{HOME}/.config/two.json", json.dumps({"every": 1, "disk": "lend/disk", "anHour": 29}))
 os.symlink("one.json", f"{HOME}/.config/lend.json")
 os.environ |= {"HOME": HOME, "PATH": f"{T}/home-bin:{os.environ['PATH']}", "LEND_TO": f"{getpass.getuser()}@127.0.0.1:{DOOR}", "LEND_KEY": f"{T}/key", "LEND_HOST_KEY": " ".join(text(f"{T}/host.pub").split()[:2]),
-               "LEND_AWAY": f"{THERE}/.cache/lend", "LEND_AWAY_KEPT": f"{THERE}/.local/share/lend", "LEND_SERVICES": f"127.0.0.1:{THEIR_SERVICE}=127.0.0.1:{MY_SERVICE}", "LEND_STATUS_PORT": str(STATUS),
+               "LEND_AWAY": f"{THERE}/.cache/lend", "LEND_AWAY_KEPT": f"{THERE}/.local/share/lend", "LEND_SERVICES": f"127.0.0.1:{THEIR_SERVICE}=127.0.0.1:{MY_SERVICE} {THERE}/.cache/lend/theirs.sock={T}/mine.sock", "LEND_STATUS_PORT": str(STATUS),
                "LEND_EVENTS": f"http://127.0.0.1:{provider.server_port}/", "BORROW_FROM": f"{THERE}/.cache/lend/home.sock"}
 [os.environ.pop(x, None) for x in ("LEND_RUN", "LEND_KEPT", "LEND_DOOR")]
 RUN, KEPT = f"{HOME}/.cache/lend", f"{HOME}/.local/share/lend"
@@ -129,10 +130,10 @@ def password():
 
 
 def reaches():
-    """The service at home, from over there."""
-    with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", THEIR_SERVICE), 1) as s:
-        s.settimeout(2)
-        return s.recv(9) == b"mine"
+    """The two services at home, from over there: one has a port, one a socket."""
+    with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", THEIR_SERVICE), 1) as s, socket.socket(socket.AF_UNIX) as u:
+        s.settimeout(2), u.settimeout(2), u.connect(f"{THERE}/.cache/lend/theirs.sock")
+        return s.recv(9) == u.recv(9) == b"mine"
     return False
 
 
