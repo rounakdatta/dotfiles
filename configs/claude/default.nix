@@ -599,7 +599,8 @@ let
             ];
           };
         }
-      // {
+      # (not on a computer that borrows: home lends no key to Rounak's phone)
+      // lib.optionalAttrs (!config.programs.borrow.enable) {
         # playwright = {
         #   command = "npx";
         #   args = [

@@ -1,0 +1,37 @@
+name: Test lend
+on:
+  push:
+    paths:
+    - configs/lend/**
+    - hosts/festie/home.nix  # (which agent-browser it is)
+    - .github/workflows/lend.yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: configs/lend
+    steps:
+    - uses: actions/checkout@v7
+    - name: The tools
+      run: |
+        sudo apt-get update --quiet
+        sudo apt-get install --yes --quiet --no-install-recommends pass openssh-server
+        npm install --global "$(grep -o 'agent-browser@[0-9.]*' ../../hosts/festie/home.nix)"
+    - name: Passwords
+      run: python3 -B test_lend.py
+    - name: The other computer's disk
+      run: python3 -B test_disk.py
+    - name: Notes, written on both sides at once
+      run: python3 -B test_notes.py 20
+    - name: Notes, and a halt at every third step of their exchange
+      run: python3 -B test_halts.py 3
+    - name: Work that exists only there, and that machine gone
+      run: python3 -B test_spare.py
+    - name: The connection, and what can go wrong with it
+      run: python3 -B test_link.py
+    - name: Where a lent browser gets to
+      run: python3 -B test_gate.py
+    - name: Browsers, on a throwaway Chrome
+      run: python3 -B test_browser.py

@@ -47,7 +47,7 @@ in
             user = {
               name = user.name;
               email = "rounak@lyric.tech";
-              signingKey = user.gpgKey;
+              signingKey = config.programs.git.signing.key;
             };
           };
         }

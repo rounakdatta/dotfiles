@@ -513,6 +513,55 @@ in
       keepHere = [ "~/work" ];
     };
 
+    # What the work computer (hosts/puffin) gets from this one, for as long as
+    # this one is connected to it. Nobody is called until homelab.setup says whom.
+    lend = {
+      enable = true;
+      disk = "lend/disk";
+      # GitHub deploys this computer, Tailscale leads to it, and the rest has its
+      # secrets, its backups, its names or the mail that resets a password.
+      closed = [
+        "github.com"
+        "gitlab.com"
+        "bitbucket.org"
+        "tailscale.com"
+        "bitwarden.com"
+        "bitwarden.eu"
+        "cloudflare.com"
+        "backblaze.com"
+        "hetzner.com"
+        "hetzner.cloud"
+        "digitalocean.com"
+        "namecheap.com"
+        "nextdns.io"
+        "auth.taptappers.club"
+        "backup.taptappers.club"
+        "sigkill.taptappers.club"
+        "mailarchives.taptappers.club"
+        "home-assistant.taptappers.club"
+        "home-cam.taptappers.club"
+        # (and what I own and spend)
+        "firefly.taptappers.club"
+        "fold.taptappers.club"
+      ];
+      browsers =
+        let
+          # (the copy that every activation brings up to date, configs/claude-skills)
+          ab = "~/.cache/agent-smith/lyric-automate-mic-doctor-refresh/scripts/ab tab list";
+        in
+        {
+          personal = {
+            profile = "~/.google-personal-profile";
+            start = "AGENT_BROWSER_SESSION=google-personal MIC_AUTH_PROFILE=~/.google-personal-profile MIC_AUTH_STATE=~/.cache/google-personal-auth ${ab}";
+            asked = true;
+          };
+          work = {
+            profile = "~/.mic-auth-profile";
+            start = ab;
+          };
+        };
+    };
+
     # The PAT-over-HTTPS path is not deterministic on a container that boots
     # with a locked GPG key — see the option's description in configs/git. The
     # mounted SSH key needs no passphrase, so git uses that instead.
