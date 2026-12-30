@@ -25,6 +25,8 @@ jobs:
       run: python3 -B test_disk.py
     - name: Notes, written on both sides at once
       run: python3 -B test_notes.py 20
+    - name: Notes, and a halt at every third step of their exchange
+      run: python3 -B test_halts.py 3
     - name: Work that exists only there, and that machine gone
       run: python3 -B test_spare.py
     - name: The connection, and what can go wrong with it

@@ -2,7 +2,7 @@
 
 Nothing may be lost, nothing deleted may come back, and both must end up the same.
 """
-import collections, os, random, re, shutil, subprocess, sys, tempfile, threading, time
+import collections, glob, os, random, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
 import notes
 
@@ -37,10 +37,14 @@ def sync():
     there, here = away.take(), home.take()
     if here == there == same[0]:
         return
-    if there:
-        git(home, "fetch", "-q", away.copy, "+main:refs/remotes/away")
-        here = home.merge("refs/remotes/away")
-    git(home, "push", "-q", away.copy, "+main:refs/heads/from-home")
+    try:
+        if there:
+            git(home, "fetch", "-q", away.copy, "+main:refs/remotes/away")
+            here = home.merge("refs/remotes/away")
+        git(home, "push", "-q", away.copy, "+main:refs/heads/from-home")
+    except AssertionError as e:
+        n["could not be given"] += 1
+        return [home.check(), away.check()]
     n["merges"] += 1
     same[0] = away.merge("from-home")
     n["a note came in meanwhile"] += same[0] != here
@@ -143,20 +147,22 @@ assert not any("<<<<" in x or ">>>>" in x for x in a.values()), "conflict marks"
 # A note that is really a link to a file on this computer, or a folder, brings nothing out of it.
 with open(f"{T}/private", "w") as f:
     f.write("PRIVATE\n")
-os.symlink(f"{T}/private", f"{away.copy}/link.md")
 os.symlink(f"{T}/private", f"{away.live}/live-link.md")
-os.makedirs(f"{away.copy}/folder.md")
-with open(f"{away.copy}/folder.md/x.md", "w") as f:
-    f.write("x\n")
 bare = {k: v for k, v in notes.ENV.items() if not k.startswith("GIT_CONFIG_")}
-for do in (["add", "-A"], ["commit", "-qm", "links"]):
-    subprocess.run(["git", "-C", away.copy, *do], env=bare, check=True)
-assert "120000" in subprocess.run(["git", "-C", away.copy, "ls-tree", "HEAD", "link.md"], capture_output=True, text=True).stdout
+subprocess.run(["git", "clone", "-q", away.copy, f"{T}/clone"], env=bare, check=True)
+os.symlink(f"{T}/private", f"{T}/clone/link.md"), os.makedirs(f"{T}/clone/folder.md")
+with open(f"{T}/clone/folder.md/x.md", "w") as f, open(f"{T}/clone/..md", "w") as g:
+    f.write("x\n"), g.write("x\n")
+for do in (["add", "-A"], ["commit", "-qm", "links"], ["push", "-q", "origin", "main"]):
+    subprocess.run(["git", "-C", f"{T}/clone", *do], env=bare, check=True)
+assert "120000" in notes.git(away.copy, "ls-tree", "main", "link.md").stdout
 git(home, "fetch", "-q", away.copy, "+main:refs/remotes/away")
+before = home.names(home.live)
 home.merge("refs/remotes/away")
+assert "link.md" in notes.git(home.copy, "ls-tree", "--name-only", "main").stdout and home.names(home.live) == before == set(os.listdir(home.live)), set(os.listdir(home.live)) - before
+away = notes.Notes(away.live, f"{T}/away/kept")
 sync(), sync()
-assert os.path.exists(f"{home.copy}/link.md") and not any("PRIVATE" in (x or "") for s in (home, away) for x in everything(s).values())
-[os.remove(f"{s.live}/link.md") for s in (home, away) if os.path.exists(f"{s.live}/link.md")]
+assert not any("PRIVATE" in (x or "") for s in (home, away) for x in everything(s).values()) and "link.md" not in os.listdir(home.live) + os.listdir(away.live)
 os.remove(f"{away.live}/live-link.md")
 sync(), sync()
 
@@ -274,7 +280,7 @@ check("a new one of the same name on both sides", set(read(home, "new.md").split
 write(home, "full.md", "old\n"), settled()
 with open(f"{home.live}/full.md", "a") as f:
     there_too("full.md"), f.write("from here\n")
-real, notes.put = notes.put, lambda *_: (_ for _ in ()).throw(OSError(28, "No space left on device"))
+real, notes.put = notes.put, lambda *_, **__: (_ for _ in ()).throw(OSError(28, "No space left on device"))
 time.sleep(.02), home.take()
 notes.put, said = real, home.wrong
 settled()
@@ -317,8 +323,68 @@ for seconds in (15, 100):
     write(home, name, "old\n"), settled(), there_too(name)
     write(home, name, "old\nfrom here\n"), later(seconds)
     check(f"an old one that is written back, {seconds} seconds before we look", read(away, name) == read(home, name) and set(read(home, name).splitlines()) == {"old", "from here", "from there"}, read(home, name))
-later(61), write(home, name, "old\nfrom here\n"), settled()
-check("a minute later, what came from there can be deleted here", read(away, name) == read(home, name) == "old\nfrom here\n", read(home, name), read(away, name))
+write(home, name, "old\nfrom here\n"), settled()
+check("whoever takes it out once more means it", read(away, name) == read(home, name) == "old\nfrom here\n", read(home, name), read(away, name))
+write(away, name, "that too\n", "a"), settled(), later(3601), write(home, name, "old\nfrom here\n"), settled()
+check("and so does who takes out what came an hour ago", read(away, name) == read(home, name) == "old\nfrom here\n", read(home, name), read(away, name))
+
+# One that was emptied (its writer's disk was full, or was killed) has its lines again after a minute.
+write(home, "emptied.md", "one\ntwo\n"), settled()
+write(home, "emptied.md", ""), write(home, "begun.md", ""), write(away, "emptied.md", "three\n", "a"), settled()
+first = read(home, "emptied.md"), read(away, "emptied.md")
+os.utime(f"{home.live}/emptied.md", (time.time() - 61,) * 2), os.utime(f"{home.live}/begun.md", (time.time() - 61,) * 2), settled()
+check("an emptied note gets back what was in it, after a minute", first == ("", "one\ntwo\nthree\n") and read(home, "emptied.md") == read(away, "emptied.md") == "one\ntwo\nthree\n", first, read(home, "emptied.md"))
+check("a new one with nothing in it stays so, and here", read(home, "begun.md") == "" and read(away, "begun.md") is None and not home.wrong, home.wrong)
+os.remove(f"{home.live}/begun.md"), settled()
+
+# A folder that is deleted and begun again before we look, also while nobody is there; and one that is just being deleted.
+for there in (True, False):
+    before = everything(home)
+    shutil.rmtree(away.live), os.makedirs(away.live), write(away, "begun-again.md", f"{there}\n")
+    away = away if there else notes.Notes(away.live, away.kept)
+    settled()
+    check("a folder that was begun again gets the others back", everything(away) == everything(home) == before | {"begun-again.md": read(home, "begun-again.md")} and len(before) > 100, len(everything(home)), len(everything(away)))
+before, real = everything(home), away.names
+away.names = lambda folder: (setattr(away, "names", real), set(sorted(real(folder))[:50]), shutil.rmtree(away.live))[1]
+settled()
+check("one that is just being deleted loses none", everything(away) == everything(home) == before, len(everything(home)))
+
+# What is kept is damaged, as after a hard reset, or gone: nothing that anybody wrote goes, on either side.
+def newest_file(side):
+    return max((x for x in glob.glob(f"{side.copy}/objects/??/*")), key=os.path.getmtime)
+
+
+def back_by_one(side):
+    git(side, "update-ref", "refs/heads/main", "main~1")
+
+
+def old_ones(side):
+    """All that is in no more than its history."""
+    now = {*notes.git(side.copy, "rev-parse", "main", "main^{tree}").stdout.split(), *side.blobs.values()}
+    return [x for x in glob.glob(f"{side.copy}/objects/??/*") if "".join(x.split("/")[-2:]) not in now]
+
+
+def empty(*files):
+    for x in files:
+        os.chmod(x, 0o644), open(x, "w").close()
+
+
+for what, breaks in {"the newest commit's number is gone": lambda s: empty(f"{s.copy}/refs/heads/main"), "the newest object is empty": lambda s: empty(newest_file(s)),
+                     "all the older ones are": lambda s: empty(*old_ones(s)), "a commit is gone again": back_by_one, "all of it is gone": lambda s: shutil.rmtree(s.copy),
+                     "its folder is empty": lambda s: (shutil.rmtree(s.copy), os.makedirs(s.copy))}.items():
+    for which in ("home", "away"):
+        side, name = {"home": home, "away": away}[which], f"after{n['damage']}.md"
+        n["damage"] += 1
+        write(home, name, "from here\n"), settled(), write(home, name, "and here\n", "a"), write(away, name, "from there\n", "a"), write(side, f"new-{name}", "x\n")
+        settled()
+        before = everything(home)
+        breaks(side), write(home, name, "since\n", "a"), write(away, f"since-{name}", "y\n")
+        if what != "all of it is gone":  # (that one may happen at any time)
+            home, away = notes.Notes(home.live, home.kept), notes.Notes(away.live, away.kept)
+        settled()
+        settled()
+        want = before | {name: before[name] + "since\n", f"since-{name}": "y\n"}
+        check(f"{what}, {which}: every line is here", everything(home) == everything(away) == want and not home.wrong + away.wrong, home.wrong, away.wrong, {k: v for k, v in everything(home).items() if v != want.get(k)}, set(want) - set(everything(home)))
 
 # What is no UTF-8 comes over as it is.
 write(home, "latin.md", b"caf\xe9\n", "wb"), os.utime(f"{home.live}/latin.md", (1, 1)), settled()
@@ -344,8 +410,8 @@ settled()
 check("until it is in order again", not home.wrong and not any(x.startswith("odd-") for x in everything(away)), home.wrong, everything(away).keys())
 
 # A git that was killed leaves its lock: it is said, nothing is lost, and it heals.
-for side, lock in ((home, "index.lock"), (away, "index.lock"), (home, "refs/heads/main.lock"), (away, "HEAD.lock")):
-    path, name = f"{side.copy}/.git/{lock}", f"locked{n['locks']}.md"
+for side, lock in ((home, "HEAD.lock"), (home, "refs/heads/main.lock"), (away, "HEAD.lock"), (away, "refs/heads/main.lock")):
+    path, name = f"{side.copy}/{lock}", f"locked{n['locks']}.md"
     n["locks"] += 1
     open(path, "w").close()
     write(side, name, "written meanwhile\n")
@@ -355,30 +421,27 @@ for side, lock in ((home, "index.lock"), (away, "index.lock"), (home, "refs/head
     settled()
     check("and gone a minute later", not side.wrong and read(home, name) == read(away, name) == "written meanwhile\n", side.wrong)
 
-# A merge that was left in the middle.
-write(home, "middle.md", "a\n"), settled()
-write(home, "middle.md", "home\n", "a"), write(away, "middle.md", "away\n", "a"), time.sleep(.02), home.take(), away.take()
-git(home, "fetch", "-q", away.copy, "+main:refs/remotes/away")
-notes.git(home.copy, "merge", "--no-commit", "--no-ff", "refs/remotes/away")
-assert os.path.exists(f"{home.copy}/.git/MERGE_HEAD")
-home = notes.Notes(home.live, home.kept)
-settled()
-check("a merge that was left in the middle", not home.wrong and set(read(home, "middle.md").split()) == {"a", "home", "away"} and everything(home) == everything(away), home.wrong)
+    open(path, "w").close()
+    again = notes.Notes(side.live, side.kept)
+    again.take()
+    check("and at once by one that starts anew", not again.wrong, again.wrong)
 
 # What can't be merged is said, and tried again.
 home.merge("refs/remotes/nowhere")
-check("a merge that can't be", any(x.startswith("git merge:") for x in home.wrong), home.wrong)
+check("a merge that can't be", any("did not come in" in x for x in home.wrong), home.wrong)
+settled()
 
 # The other side's helper says what is wrong, and one at a time.
 env = os.environ | {"HOME": f"{T}/there", "LEND_KEPT": f"{T}/there/kept"}
 name = f"{T}/there".replace("/", "-") + "-work"
 folder = f"{T}/there/.claude/projects/{name}/memory"
-os.makedirs(folder), os.makedirs(f"{folder}/odd\nname.md"), os.makedirs(f"{T}/there/kept/notes/{name}/seen")
-with open(f"{T}/there/kept/notes/{name}/seen/odd\nname.md", "w") as f:
-    f.write("was a note\n")
-with open(f"{folder}/fine.md", "w") as f:
-    f.write("fine\n")
-os.utime(f"{folder}/fine.md", (1, 1))
+os.makedirs(folder)
+for x in ("fine.md", "odd\nname.md"):
+    with open(f"{folder}/{x}", "w") as f:
+        f.write("a note\n")
+    os.utime(f"{folder}/{x}", (1, 1))
+notes.Notes(folder, f"{T}/there/kept/notes/{name}").take()
+os.remove(f"{folder}/odd\nname.md"), os.makedirs(f"{folder}/odd\nname.md")
 helper = lambda: subprocess.Popen([sys.executable, "-B", "notes.py"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 first = helper()
 print("take", file=first.stdin, flush=True)
