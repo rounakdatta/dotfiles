@@ -33,7 +33,7 @@ def write(path, content, mode=0o644):
 
 
 def text(path):
-    with contextlib.suppress(FileNotFoundError), open(path) as f:
+    with contextlib.suppress(OSError), open(path) as f:
         return f.read()
 
 
@@ -180,7 +180,7 @@ check("`lend spare` says what is kept", "chats: 1 files" in said.stdout and "loo
 # The other side's helper for the notes breaks: that is said, and the passwords stay.
 since = status()["since"]
 os.rename(f"{T}/bin/lend-notes", f"{T}/bin/away"), write(f"{T}/bin/lend-notes", "#!/usr/bin/env bash\necho it is broken >&2; exit 1\n", 0o755)
-[os.kill(int(x), signal.SIGKILL) for x in subprocess.run(["pgrep", "-f", f"python3 -B {HERE}/notes.py"], capture_output=True, text=True).stdout.split() if f"HOME={THERE}" in text(f"/proc/{x}/environ")]
+[os.kill(int(x), signal.SIGKILL) for x in subprocess.run(["pgrep", "-f", f"python3 -B {HERE}/notes.py"], capture_output=True, text=True).stdout.split() if f"HOME={THERE}" in (text(f"/proc/{x}/environ") or "")]
 check("a helper that is broken is said", soon(lambda: "it is broken" in str(status()["wrong"])), status(), log())
 check("and is no reason to hang up", password() and reaches() and status()["since"] == since and p.poll() is None, status(), log())
 os.replace(f"{T}/bin/away", f"{T}/bin/lend-notes"), write(f"{HOME}/{WORK}/healed.md", "x\n")
@@ -197,10 +197,11 @@ check("and the passwords stay", password() and status()["since"] == since, statu
 
 # More than notes can be.
 folder = f"{THERE}/.claude/projects/{HOME.replace('/', '-')}-work-huge/memory"
-[write(f"{folder}/{i}.md", f"{i}" * 500_000) for i in range(10, 90)]
+[write(f"{T}/huge/memory/{i}.md", f"{i}" * 500_000) for i in range(10, 90)]
+os.rename(f"{T}/huge", folder[:-7])  # (all at once: half of it is not too much)
 check("too much for notes stays there", soon(lambda: "too much for notes" in str(status()["wrong"])) and not os.path.exists(f"{folder.replace(THERE, HOME)}/10.md") and password(), status(), log())
-shutil.rmtree(folder[:-7]), shutil.rmtree(f"{THERE}/.local/share/lend/notes/{folder.split('/')[-2]}")
-[shutil.rmtree(x, ignore_errors=True) for x in (f"{HOME}/.claude/projects/{folder.split('/')[-2]}", f"{KEPT}/notes/{folder.split('/')[-2]}")]
+huge = [f"{x}/{folder.split('/')[-2]}" for x in (f"{THERE}/.claude/projects", f"{THERE}/.local/share/lend/notes", f"{HOME}/.claude/projects", f"{KEPT}/notes")]
+soon(lambda: [shutil.rmtree(x, ignore_errors=True) for x in huge] and not any(map(os.path.exists, huge)))  # (somebody may be at work in one)
 
 # Both programs die at once, as when the pod is killed.
 master = subprocess.run(["pgrep", "-f", f"^ssh -N -M .*{RUN}/connection"], capture_output=True, text=True).stdout.split()
