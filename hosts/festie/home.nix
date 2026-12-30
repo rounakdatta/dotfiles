@@ -442,7 +442,7 @@ in
         seamless-claude-accounts.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "paseo-seamless-claude-accounts";
-          rev = "57c4a19b514ba2334ce57249a6deac07e1a878f9"; # #5: try remaining credits after the plan allowance
+          rev = "5e2e5e3ed67ca33d6c291e8341bdcadc32286e1f"; # 1.8.0-beta.3 and its #3 to #5: works on Paseo 0.22, no chat that stops at a limit is lost, Codex's usage shows at once, and an account's credits carry on when no plan has room
           hash = "sha256-gf3baQzmlKeM+OJ/RLT68qGMS9+oBooronAaQton+E0=";
         };
         # Ours (rounakdatta/hopkins, MIT): reminders said to any agent come back
