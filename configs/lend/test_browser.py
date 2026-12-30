@@ -658,15 +658,25 @@ if PART == "files":
     check("a file that takes its time: they hear of it once it is there, and the rest goes on", waits and quick[-1] < 3.5 and time.time() - start > 4 and over().get(said["params"]["guid"]) == "/a", waits, quick, said)
     check("  from its page too", hears(one, 2, "Page")["params"]["state"] == "completed", one.events[-3:])
     SLOW[0] = 0
-    one("Browser.setDownloadBehavior", a, **where | {"downloadPath": "/of-one"}), click(one, a, "late"), time.sleep(1)
-    two("Browser.setDownloadBehavior", b, **where | {"downloadPath": "/of-two"}), click(two, b, "a")
-    said = [hears(two), hears(one)]
-    check("two of them save something at once: each gets its own", [(os.path.dirname(x["params"]["filePath"]), x["sessionId"], over().get(x["params"]["guid"])) for x in said] == [("/of-two", b, "/a"), ("/of-one", a, "/late")], said, over())
+    for how in ("", ", also if each of them is in every tab, as agent-browser is"):
+        if how:
+            [c("Target.attachToTarget", targetId=x, flatten=True) for c in (one, two) for x in listed(c)]
+        one("Browser.setDownloadBehavior", a, **where | {"downloadPath": "/of-one"}), click(one, a, "late"), time.sleep(1)
+        two("Browser.setDownloadBehavior", b, **where | {"downloadPath": "/of-two"}), click(two, b, "a")
+        said = [hears(two), hears(one)]
+        check(f"two of them save something at once: each gets its own{how}",
+              [(os.path.dirname(x["params"]["filePath"]), x["sessionId"], over().get(x["params"]["guid"])) for x in said] == [("/of-two", b, "/a"), ("/of-one", a, "/late")], said, over())
+    before = over()
+    one("Browser.setDownloadBehavior", a, **where), click(two, b, "a")
+    usual = until(lambda: sorted({*over()} - {*before}) == ["report (4).csv"], 6)
+    click(one, a, "a")
+    said = hears(one)
+    check("  and what nobody asked for in one tab isn't taken for what somebody waits for in another", usual and over().get(said["params"]["guid"]) == "/a", over(), said)
     before, AWAY[0] = over(), True
     click(one, a, "a")
     waits = until(lambda: "waits here" in refused[-1], 6) and over() == before and here() == {"report.csv": "mine", "report (1).csv": "/a"}
     AWAY[0] = False
-    check("the connection is away when a file is there: it waits here, and goes over later", waits and until(lambda: sorted({*over()} - {*before}) == ["report (4).csv"], 9), waits, refused[-3:], over(), here())
+    check("the connection is away when a file is there: it waits here, and goes over later", waits and until(lambda: sorted({*over()} - {*before}) == ["report (5).csv"], 9), waits, refused[-3:], over(), here())
     before, browser.LARGE = over(), 100_000
     click(one, a, "large"), one("Browser.setDownloadBehavior", a, **where), time.sleep(1), click(one, a, "large")
     said = hears(one)

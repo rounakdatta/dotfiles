@@ -345,11 +345,14 @@ class Files:
         return goes
 
     def meant(self, frame):
-        """Whoever works in the tab with this frame, or in the one that opened it: do they wait for a file? (If we don't know who works there: whoever asked last.)"""
-        tab, near = self.tabs.frames[frame], []
-        while tab and not near:
-            near, tab = [x for x in list(self.here) if tab in list(x.sessions.values())], self.tabs.openers.get(tab)
-        by = next((x for x in reversed(self.asked) if x in near or not near), None)
+        """Whoever asked for a file in the tab with this frame, or in the one that opened it. Else whoever asked for one from no tab in particular and
+        works in this one, or whoever asked at all if nobody else works in it. (agent-browser is in everybody's tabs, and asks in its own.)"""
+        tab, near, by = self.tabs.frames[frame], [], None
+        asked = {x: x.sessions.get(where[2]) for x, (where, _) in reversed(self.asked.items())}  # who asked, and in which tab
+        while tab and not by:
+            by = next((x for x in asked if asked[x] == tab), None)
+            near, tab = near or [x for x in list(self.here) if tab in list(x.sessions.values())], self.tabs.openers.get(tab)
+        by = by or next((x for x in asked if near in ([], [x]) or x in near and not asked[x]), None)
         where, when = self.asked.pop(by, (None, 0))
         return (by, where) if time.time() - when < 60 else (None, THERE)
 
