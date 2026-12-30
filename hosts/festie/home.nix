@@ -442,8 +442,8 @@ in
         seamless-claude-accounts.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "paseo-seamless-claude-accounts";
-          rev = "19c3570aa35fac9c2a39f05dad22440461696455"; # 1.8.0-beta.3 and its #3 and #4: works on Paseo 0.22, no chat that stops at a limit is lost, and Codex's usage shows at once
-          hash = "sha256-xDGa1zu0byxb7j8/f9i3ieFv3gDBBunqal3R6GLt4nw=";
+          rev = "5e2e5e3ed67ca33d6c291e8341bdcadc32286e1f"; # 1.8.0-beta.3 and its #3 to #5: works on Paseo 0.22, no chat that stops at a limit is lost, Codex's usage shows at once, and an account's credits carry on when no plan has room
+          hash = "sha256-gf3baQzmlKeM+OJ/RLT68qGMS9+oBooronAaQton+E0=";
         };
         # Ours (rounakdatta/hopkins, MIT): reminders said to any agent come back
         # at the right moment in one "hopkins" conversation, plus daily notes,
