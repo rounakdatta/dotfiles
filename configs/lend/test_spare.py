@@ -174,6 +174,11 @@ kept.fetch()
 
 asked.clear()
 check("again: only the question, nothing comes", kept.fetch() == 0 and len(asked) == 1 and not kept.trouble, *asked)
+[write(f"work/many/{i}'s file", f"{i}" * i) for i in range(1500)], asked.clear()
+many = kept.fetch()
+check("many small files come in lots", many == 1500 and len(asked) < 6 and not kept.trouble and all(home(f"{K}/work/many/{i}'s file") == f"{i}" * i for i in range(1500)), many, len(asked), *kept.trouble)
+check("with the time they had", os.stat(f"{HOME}/{K}/work/many/7's file").st_mtime_ns == os.stat(f"{THERE}/work/many/7's file").st_mtime_ns)
+shutil.rmtree(f"{THERE}/work/many"), shutil.rmtree(f"{HOME}/{K}/work/many"), kept.fetch()
 with open(f"{THERE}/{W}/s1.jsonl", "a") as f:
     f.write('{"n": 2}\n')
 check("a chat that grew: only its end", kept.fetch() == 1 and home(f"{W}/s1.jsonl").endswith('{"n": 1}\n{"n": 2}\n') and len(home(f"{W}/s1.jsonl")) == 2001 * 9 and kept.came < 5000, kept.came)
@@ -309,12 +314,13 @@ if os.getuid():
 
 # A hard reset takes away what is not on the disk yet, so nothing gets its name before it is. And what one left half empty here comes again.
 C = ".codex/sessions/2026/12/29/r.jsonl"
-forced, named, usual = set(), {}, (os.fsync, os.replace)
+forced, named, usual = set(), {}, (os.fsync, os.replace, spare.force_all)
+spare.force_all = lambda folder: (forced.update(glob.glob(f"{folder}/tmp*")), usual[2](folder))[1]
 os.fsync = lambda fd: (forced.add(os.readlink(f"/proc/self/fd/{fd}")), usual[0](fd))[1]
 os.replace = lambda a, b: (named.update({os.path.basename(b): a in forced}), usual[1](a, b))[1]
 write("work/app/n e w", "once more"), write("work/plans/z", "z again"), write(C, home(C) + "and on\n"), os.remove(f"{HOME}/{K}/machine")
 in_here()
-os.fsync, os.replace = usual
+os.fsync, os.replace, spare.force_all = usual
 check("what gets a name is on the disk", all(named.values()) and {*named} >= {"work%2Fapp.bundle", "work%2Fapp.json", "list.json", "machine", "z"} and f"{HOME}/{C}" in forced and home(C).endswith("and on\n") and not kept.trouble, named, *kept.trouble)
 cut = {x: open(f"{HOME}/{x}", "rb").read() for x in (f"{K}/work/plans/z", f"{K}/{spare.MADE}/work%2Fapp.bundle", f"{K}/{spare.MADE}/work%2Fapp.json", C)}
 [os.truncate(f"{HOME}/{x}", i * 3) for i, x in enumerate(cut)]
@@ -454,8 +460,8 @@ new_one.fetch()
 check("and what only it has now is copied again", not new_one.trouble and {"work%2Fapp.bundle", "work%2Fsecond.bundle"} <= {*os.listdir(f"{THEN}/{K}/{spare.MADE}")}, *new_one.trouble)
 for i in range(3):  # (one new machine after another: a copy that went over whole makes room)
     write(".local/share/lend/machine", str(i) * 32, NEW)
-    new_one.fetch(), write(f"{K}.{1 + i % 2}/given", "x", THEN), os.path.exists(f"{THEN}/{K}/owed") and os.remove(f"{THEN}/{K}/owed")
-check("there is always room for the next one", not new_one.trouble and open(f"{THEN}/{K}/machine").read() == "2" * 32, *new_one.trouble)
+    new_one.fetch(), write(f"{open(f'{THEN}/{K}/owed').read().removeprefix(THEN + '/')}/given", "x", THEN), os.remove(f"{THEN}/{K}/owed")
+check("there is always room for the next one", not new_one.trouble and open(f"{THEN}/{K}/machine").read() == "2" * 32 and len(glob.glob(f"{THEN}/{K}.*")) == 2, *new_one.trouble)
 
 # -- what a dishonest other side could say ----------------------------------------------------------
 os.makedirs(f"{HOME}/.ssh")

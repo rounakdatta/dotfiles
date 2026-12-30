@@ -18,7 +18,7 @@ and `lend-spare again` there makes the folders of it.
   lend spare restore DIR [FROM]   those folders again in DIR, which is new or empty, from this and the
                                   remotes. FROM: the folder of an earlier machine
 """
-import concurrent.futures, contextlib, fcntl, filecmp, functools, glob, hashlib, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, threading, time, urllib.parse
+import concurrent.futures, contextlib, ctypes, fcntl, filecmp, functools, glob, hashlib, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, threading, time, urllib.parse
 
 HOME = os.path.expanduser("~")
 TOPS = ("work", ".cache/claude-ptc")  # the notes on work name files in the second
@@ -47,6 +47,16 @@ def room(size=0):
 def force(f):
     """What was written into it is on the disk, and not only on its way there. (Else a hard reset can leave its name with nothing in it.)"""
     f.flush(), os.fsync(f.fileno())
+
+
+def force_all(folder):
+    """The same for everything that was written on that disk, at once: for a thousand small files one by one takes minutes."""
+    at = os.open(folder, os.O_RDONLY)
+    try:
+        if ctypes.CDLL(None, use_errno=True).syncfs(at):
+            raise OSError(ctypes.get_errno(), "syncfs")
+    finally:
+        os.close(at)
 
 
 def write(path, content):
@@ -360,7 +370,7 @@ class Spare:
     def __init__(self, receive):
         self.receive, self.has = receive, {}  # name -> size, time, when it was last there, whether it can be run
         self.came, self.trouble = 0, []  # bytes, and what could not be kept, last time
-        self.lots, self.lot = {}, (None, {})  # name -> those it comes with, and the lot that is here: {name: (when it changed, what is in it)}
+        self.lots, self.lot = {}, (None, {})  # name -> those it comes with, and the lot that is here: {name: (when it changed, its size, where it is)}
 
     def fetch(self):
         """Brings what changed. Returns how many files came."""
@@ -413,6 +423,7 @@ class Spare:
                 else:
                     self.wrong("its list was cut off")
             finally:
+                self.leave()
                 write(f"{KEPT}/list.json", json.dumps(self.has))
         return files
 
@@ -434,21 +445,45 @@ class Spare:
         said.seek(start)
 
     def from_lot(self, name, size, changed):
-        """What is in it, or None: then it has to come alone."""
+        """Where it is, with the others of its lot, or None: then it has to come alone."""
         lot = self.lots.get(name, ())
         if len(lot) < 2:
             return None
         if self.lot[0] is not lot:
+            self.leave()
             self.lot, out = (lot, {}), io.BytesIO()
             with contextlib.suppress(ValueError, tarfile.TarError, OverflowError):
                 self.receive(f"tar --no-recursion --ignore-failed-read --warning=no-failed-read -cf - -- {shlex.join(lot)} 2> /dev/null; :", out, (16 << 20) + len(lot) * 4096 + (1 << 20), 900)
                 out.seek(0)
                 with tarfile.open(fileobj=out) as tar:
                     for m in tar:
-                        if m.isreg() and m.size <= 1 << 20 and (f := tar.extractfile(m)):
-                            self.lot[1][m.name] = int(m.mtime), f.read()
-        at, content = self.lot[1].pop(name, (0, b""))
-        return content if (at, len(content)) == (changed // 10**9, size) and size else None
+                        if m.isreg() and m.size <= 1 << 20 and m.name not in self.lot[1] and (content := tar.extractfile(m)):
+                            with tempfile.NamedTemporaryFile(dir=KEPT, delete=False) as f:
+                                self.lot[1][m.name] = int(m.mtime), m.size, f.name
+                                f.write(content.read())
+            force_all(KEPT)
+        at, its, path = self.lot[1].get(name, (0, 0, None))
+        if (at, its) != (changed // 10**9, size):
+            return None
+        del self.lot[1][name]
+        self.came += size
+        return path
+
+    def leave(self):
+        """What came with a lot and was not wanted after all."""
+        for _, _, path in self.lot[1].values():
+            os.remove(path)
+        self.lot = None, {}
+
+    def by_itself(self, name, size):
+        with tempfile.NamedTemporaryFile(dir=KEPT, delete=False) as f:
+            try:
+                self.came += self.receive(f"head -c {size} -- {shlex.quote(name)}", f, size)
+                force(f)
+            except BaseException:
+                os.remove(f.name)
+                raise
+        return f.name
 
     def wrong(self, what):
         self.trouble += [re.sub(r"[^ -~]", "?", str(what))[:300]] if len(self.trouble) < 20 else []
@@ -464,9 +499,10 @@ class Spare:
         except FileNotFoundError:
             old = ""
         if old and old != new:
-            for x in sorted((x for x in earlier() if os.path.exists(f"{x}/given")), key=os.path.getmtime)[:-1]:  # (all of it went over once)
-                shutil.rmtree(x)
             free = [x for x in (f"{KEPT}.1", f"{KEPT}.2") if not os.path.exists(x)]
+            if not free and (went := sorted((x for x in earlier() if os.path.exists(f"{x}/given")), key=os.path.getmtime)):
+                shutil.rmtree(went[0])  # (the machine after it got all of it)
+                free = went[:1]
             if not free:
                 raise ValueError(f"another new machine there, and the copies of two earlier ones are here. Delete {KEPT}.1 or .2 if nobody needs it, else nothing more is kept")
             os.rename(KEPT, free[0])
@@ -511,7 +547,7 @@ class Spare:
                 write(f"{old}/given", "\n".join(said))
             os.remove(f"{KEPT}/owed")
             return "its work is there again: " + ("all of it" if said[-1] == "all of it" else "\n  ".join(x for x in said if "whole" in x))
-        self.says("cd && setsid nohup nice -n 5 lend-spare again > /dev/null 2>&1 < /dev/null & :")  # (one at a time: another one ends at once)
+        self.says("cd && { nohup nice -n 5 lend-spare again > /dev/null 2>&1 < /dev/null & } && :")  # (one at a time: another one ends at once)
         return f"the work of the machine before it is coming back: {said[-1]}"
 
     def aside(self, path):
@@ -557,19 +593,14 @@ class Spare:
                 return
             path = f"{KEPT}/{name}"  # it went on in both places: both stay
             os.makedirs(os.path.dirname(path), exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=KEPT, delete=False) as f:
-            try:
-                if (content := self.from_lot(name, size, changed)) is None:
-                    self.came += self.receive(f"head -c {size} -- {shlex.quote(name)}", f, size)
-                else:
-                    self.came += f.write(content)
-                force(f)
-                os.fchmod(f.fileno(), 0o700 if runs and not is_chat(name) else 0o600)
-                os.utime(f.name, ns=(changed, changed))
-                os.replace(f.name, path)
-            finally:
-                if os.path.exists(f.name):
-                    os.remove(f.name)
+        here = self.from_lot(name, size, changed) or self.by_itself(name, size)
+        try:
+            os.chmod(here, 0o700 if runs and not is_chat(name) else 0o600)
+            os.utime(here, ns=(changed, changed))
+            os.replace(here, path)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(here)
 
     def goes_on(self, name, path, have, size, changed):
         """A chat only ever grows, so its new end is enough. False: these two are not the same chat any more."""

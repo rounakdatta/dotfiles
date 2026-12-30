@@ -271,6 +271,15 @@ check("nothing went wrong unseen", "Traceback" not in text(f"{T}/log"), log())
 
 # -- another machine in the place of that one --------------------------------------------------------------
 write(f"{T}/bin/lend-spare", f"#!/usr/bin/env bash\nexec python3 -B {HERE}/spare.py \"$@\"\n", 0o755)
+
+
+def gone():
+    """That machine is switched off."""
+    os.killpg(door.pid, signal.SIGKILL), door.wait()
+    [os.kill(int(x), signal.SIGKILL) for x in subprocess.run(["pgrep", "-f", f"^ssh -N -M .*{RUN}/connection"], capture_output=True, text=True).stdout.split()]
+    soon(lambda: status()["up"] is False)
+
+
 write(f"{THERE}/.codex/auth.json", "signed in\n"), write(f"{THERE}/.paseo/server-id", "srv_1"), write(f"{THERE}/.paseo/agents/x/1.json", "a chat"), write(f"{THERE}/.ssh/id", "its own")
 p = run()
 check("what it is signed in to is kept here", soon(lambda: text(f"{KEPT}/moving/.codex/auth.json") == "signed in\n" and status()["moving"]), status(), log())
@@ -278,8 +287,7 @@ check("and it is given nothing", status().get("back", "") == "" and not os.path.
 write(f"{THERE}/work/last.txt", "the last\n"), write(f"{THERE}/.codex/auth.json", "signed in again\n")
 said = lend_("now")
 check("`lend now` brings what changed, and waits for it", said.returncode == 0 and "is here" in said.stdout and text(f"{KEPT}/from-there/work/last.txt") == "the last\n" and text(f"{KEPT}/moving/.codex/auth.json") == "signed in again\n", said, status(), log())
-os.killpg(door.pid, signal.SIGKILL), door.wait(), os.rename(THERE, f"{T}/gone"), os.makedirs(f"{THERE}/.cache/lend")
-soon(lambda: status()["up"] is False)
+gone(), os.rename(THERE, f"{T}/gone"), os.makedirs(f"{THERE}/.cache/lend")
 said = lend_("now")
 check("and says when it can't", said.returncode == 1 and "NOT all of it" in said.stderr, said)
 door = sshd()
@@ -290,12 +298,12 @@ check("but not what isn't meant to move", not os.path.exists(f"{THERE}/.ssh"))
 check("notes and passwords go on as before", soon(lambda: password() and text(f"{THERE}/{WORK}/from-home.md") == "home\n"), status(), log())
 first, DOOR = DOOR, port()  # (and one more, at another address: only the entry of its disk says so)
 write(f"{T}/sshd_config", text(f"{T}/sshd_config").replace(f"Port {first}", f"Port {DOOR}"))
-os.killpg(door.pid, signal.SIGKILL), door.wait()
+gone()
 door = sshd()
 write(f"{T}/store/lend/disk", text(f"{T}/store/lend/disk") + f"door: {getpass.getuser()}@127.0.0.1:{DOOR}\n")
 check("it is found at its new address, and home did not start again", soon(lambda: password() and reaches() and status()["up"]) and p.poll() is None, status(), log())
 os.rename(f"{T}/store/lend/disk", f"{T}/store/locked")
-os.killpg(door.pid, signal.SIGKILL), door.wait(), soon(lambda: status()["up"] is False)
+gone()
 door = sshd()
 check("and there again while the passwords are locked", soon(lambda: reaches() and status()["up"]), status(), log())
 os.rename(f"{T}/store/locked", f"{T}/store/lend/disk")

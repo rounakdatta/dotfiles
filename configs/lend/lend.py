@@ -17,6 +17,7 @@ For as long as it stands, the other one has (borrow.py is its side):
   - the browsers this computer is signed in with, to work in web pages (browser.py). Cookies stay here, and
     this computer's network and the sites that open it are closed in them (gate.py). One that is `asked` for
     is lent only after `lend <its name> 8h`; then every site whose password never leaves here is closed too.
+  - the accounts that chats run on, but not what it takes to renew them (accounts.py).
   - the private sites, whose address is that of LEND_DOOR, and the services in LEND_SERVICES.
 Nothing there can open anything here by itself: hanging up ends all of it. And nothing comes back from
 there but what was asked for, a copy of the work, the notes on work (the others go there and never
@@ -31,7 +32,7 @@ the nightly backup takes along.
 """
 import collections, contextlib, fcntl, fnmatch, glob, http.server, io, json, os, re, shlex, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time
 
-import browser, disk, far, gate, moving, notes, spare
+import accounts, browser, disk, far, gate, moving, notes, spare
 
 HOME = os.path.expanduser("~")
 CONFIG = {"neverEntry": "lend/never", "disk": "", "anHour": 30, "every": 15, "browsers": {}, "closed": [], "bothWays": ["-work"]}
@@ -702,6 +703,23 @@ def keep_moving(connection):
                 connection.known = p
 
 
+def keep_accounts(connection):
+    """Those that chats run on here are there too, within a minute of any change."""
+    lent = accounts.Accounts(connection.receive)
+    while True:
+        time.sleep(CONFIG["every"])
+        p = connection.p
+        if not connection.up() or connection.known is not p:
+            continue
+        try:
+            if done := lent.round(p):
+                log("accounts there:", *done)
+            write_status(accounts=lent.trouble)
+        except Exception as e:
+            write_status(accounts=[f"{type(e).__name__}: {e}"])
+            time.sleep(4 * CONFIG["every"])
+
+
 def tend(what):
     """Does it, or says why not. What is around it goes on."""
     try:
@@ -753,7 +771,7 @@ def run():
         threading.Thread(target=http.server.ThreadingHTTPServer(("", int(port)), How).serve_forever, daemon=True).start()
     for which in CONFIG["browsers"]:
         serve_browser(which, f"{RUN}/browser-{which}.sock", connection)
-    for keeper in (keep_moving, keep_spare):
+    for keeper in (keep_accounts, keep_moving, keep_spare):
         threading.Thread(target=keeper, args=(connection,), daemon=True).start()
     while True:
         there, since = None, 0
@@ -827,6 +845,7 @@ def status():
     if its_disk:
         say("its disk:", s.get("disk"), s.get("log") or "", its_disk.others())
     say("browsers lent:", *map(how_it_is_lent, sorted(CONFIG["browsers"])), sep="\n  ")
+    say("accounts for chats the same there:", ", ".join([*accounts.seats(), *("ChatGPT" for x in (f"{HOME}/.codex/auth.json",) if accounts.lent_plan(x))]) or "none", *(f"\n  NOT {x}" for x in s.get("accounts", [])))
     say("notes the same on both sides:", ago(s.get("same")), *(f"\n  NOT {x}" for x in s.get("wrong", [])[:20]))
     say("a copy of the work there:", ago(s.get("spared")), *(f"\n  {x}" for x in s.get("spare", [])))
     say("what the next machine there will need, sign-ins and chats:", ago(s.get("moving")), f"\n  NOT now: {s['unmoved']}" if s.get("unmoved") else "")
