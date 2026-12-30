@@ -526,8 +526,8 @@ def needs(kept):
     return out
 
 
-def again(about, kept, to):
-    """One repository with its checkouts. Returns what is missing. The list is from the other computer, so nothing in it is trusted to stay in this folder."""
+def again(about, kept, to, others):
+    """One repository with its checkouts. Returns what is missing. `others`: those that are here again by now. The list is from the other computer, so nothing in it is trusted to stay in this folder."""
     missing, git_ = [], lambda *a: git(*a, env=MINE)
 
     def inside(path):
@@ -563,11 +563,11 @@ def again(about, kept, to):
             tries(first, "fetch", "-q", "--tags", "--force", name)  # (one may be gone by now, and two may have the same tag)
 
     def bring(*commits):
-        """Those of a branch that is gone from its remote. GitHub still gives them by their number."""
+        """Those of a branch that is gone from its remote: GitHub still gives them by their number. Or of a folder of which this was a clone."""
         for x in commits:
-            for name in far if x and not commit(first, fits(ID, x)) else ():
+            for name in (*far, *(o for o in others if commit(o, x))) if x and not commit(first, fits(ID, x)) else ():
                 with contextlib.suppress(ValueError):
-                    git_(first, "fetch", "-q", name, x)
+                    git_(first, "fetch", "-q", "--no-tags", name, x)
                     break
 
     if about["bundle"]:
@@ -609,6 +609,7 @@ def again(about, kept, to):
     if not missing:
         for ref in git_(first, "for-each-ref", "--format=%(refname)", "refs/stashes", "refs/now").split():
             git_(first, "update-ref", "-d", ref)
+    others.append(first)
     return missing
 
 
@@ -633,12 +634,20 @@ def restore(to, source=KEPT):
                 name = os.path.relpath(path, source)
                 os.makedirs(os.path.dirname(f"{into(name)}/{name}"), exist_ok=True)
                 shutil.copy2(path, f"{into(name)}/{name}", follow_symlinks=False)
-    for path in sorted(glob.glob(f"{glob.escape(source)}/{MADE}/*.json")):
+
+    def alone(path):
+        """Has it no remote? Then it may be a clone of another folder there, so that one comes first."""
+        with contextlib.suppress(OSError, ValueError, LookupError, TypeError, AttributeError), open(path) as f:
+            return not any(map(elsewhere, json.load(f)["remotes"].values()))
+        return True
+
+    others = []
+    for path in sorted(glob.glob(f"{glob.escape(source)}/{MADE}/*.json"), key=lambda x: (alone(x), x)):
         where = into(os.path.relpath(path, source))
         print(urllib.parse.unquote(os.path.basename(path)[:-5]) + " (deleted there)" * (where == apart), flush=True)
         try:
             with open(path) as f:
-                missing = again(json.load(f), f"{path[:-5]}.bundle", where)
+                missing = again(json.load(f), f"{path[:-5]}.bundle", where, others)
         except (ValueError, LookupError, TypeError, AttributeError, OSError) as e:
             missing = [f"{type(e).__name__}: {e}"]
         for x in missing:

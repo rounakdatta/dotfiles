@@ -337,6 +337,9 @@ check("moved, copied, apart from its repository, a submodule: each is here with 
 sh("git clone -q hub:app.git first && cd first && git checkout -qb topic && echo 1 > t && git add . && git commit -qm 'topic, first way' && git clone -q . ../second 2>/dev/null && echo 2 > t && git commit -qa --amend -m 'topic, better' && git reflog expire --expire=now --all", f"{THERE}/work")
 sh("echo mine > mine && git add . && git commit -qm 'on the first way' && git remote add beside ../first && git remote add 'by-file' file:///nowhere/x.git", f"{THERE}/work/second")
 write("work/second/work.py", "uncommitted")
+# (Most clones leave files out until they are needed, and a clone of such a one can't pack them.)
+sh("git clone -q --filter=blob:none hub:part.git half && git clone -q half a-clone-of-half && cd a-clone-of-half && echo mine > mine && git add mine && git commit -qm 'a day of work' && echo changed > mine", f"{THERE}/work")
+write("work/a-clone-of-half/work.py", "uncommitted")
 
 # A folder that was a repository and is none any more; and one whose place another repository's checkout has now.
 sh("git clone -q hub:app.git report && git init -q zold && cd zold && echo o > o && git add . && git commit -qm old && git worktree add -q ../fix -b fix && echo old > ../fix/x", f"{THERE}/work")
@@ -384,6 +387,7 @@ for x, was in before.items():
     check(f"back as it was: {x}", now_ == was, was, "---", now_)
 has = lambda path: open(f"{again}/{path}").read().strip() if os.path.exists(f"{again}/{path}") else None
 check("a clone of a clone, with what only its first one had", sh("git log --format=%s", f"{again}/work/second").splitlines()[:2] == ["on the first way", "topic, first way"] and has("work/second/work.py") == "uncommitted" and sh("git remote", f"{again}/work/second").split() == ["beside", "by-file", "origin"], sh("git log --format=%s", f"{again}/work/second"))
+check("a clone of one that had left files out", sh("git log --format=%s", f"{again}/work/a-clone-of-half").splitlines()[0] == "a day of work" and has("work/a-clone-of-half/mine") == "changed" and has("work/a-clone-of-half/work.py") == "uncommitted", said)
 check("work that went on without its repository", has("work/report/a") == "three weeks" and not os.path.exists(f"{again}/work/report/.git") and has("deleted-there/work/report/a") == "one", has("work/report/a"))
 check("a place that is another one's now", has("work/fix/x") == "today" and has("deleted-there/work/fix/x") == "old" and not os.path.exists(f"{again}/work/fix.loose"), has("work/fix/x"))
 check("and those that were moved or copied", [has(f"work/{x}/work.py") for x in new] == [f"in {x}" for x in new], [has(f"work/{x}/work.py") for x in new])
