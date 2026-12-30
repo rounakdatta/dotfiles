@@ -15,7 +15,7 @@ that of the one before it stays, with a number, until somebody deletes it.
   lend spare restore DIR [FROM]   those folders again in DIR, which is new or empty, from this and the
                                   remotes. FROM: the folder of an earlier machine
 """
-import contextlib, filecmp, glob, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.parse
+import contextlib, fcntl, filecmp, functools, glob, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.parse
 
 HOME = os.path.expanduser("~")
 TOPS = ("work", ".cache/claude-ptc")  # the notes on work name files in the second
@@ -26,6 +26,7 @@ SKIP = {"node_modules", ".venv", "venv", "__pycache__", "target", ".terraform", 
 BIG = 50 << 20  # larger files are not work
 MOST = 10 << 30  # what all of it may take here (without the chats)
 MANY = 300_000  # files
+ALL = "*"  # in the list of what came: when all of it was last there
 FREE = 20 << 30  # what stays free on this disk, whatever the other side has (of a small one, a tenth)
 ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_LITERAL_PATHSPECS": "1",
        **{f"GIT_{who}_{what}": v for who in ("AUTHOR", "COMMITTER")  # (the same again is the same commit)
@@ -97,22 +98,38 @@ def settings(repository, which):
 def now(copy, checkout, head, trouble):
     """A commit with the checkout as it is now, made in `copy`: the repository itself notices nothing."""
     own, index = f"{git(checkout, 'rev-parse', '--absolute-git-dir')}/index", f"{copy}/index"
-    here = lambda *a, **given: git(checkout, "--git-dir", copy, "--work-tree", checkout, *a, index=index, **given)
-    for again in (True, True, False):
-        if os.path.exists(index):
-            os.remove(index)
-        if os.path.exists(own):
-            shutil.copyfile(own, index)
-        changed = {x for x in here("ls-files", "-z", "--modified", "--deleted", "--others", "--exclude-standard").split("\0")
-                   if x and x[-1] != "/" and small(f"{checkout}/{x}")}  # (with a slash: another checkout inside)
-        changed |= {x.partition("\t")[2] for x in here("ls-files", "-z", "--unmerged").split("\0") if x}
+    here = lambda *a, given=(): git(checkout, "--git-dir", copy, "--work-tree", checkout, *a, index=index, given="".join(f"{x}\0" for x in given).encode(errors="surrogateescape"))
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(index)
+    if os.path.exists(own):
+        shutil.copyfile(own, index)
+    changed = {x for x in here("ls-files", "-z", "--modified", "--deleted", "--others", "--exclude-standard").split("\0")
+               if x and x[-1] != "/" and small(f"{checkout}/{x}")}  # (with a slash: another checkout inside)
+    changed |= {x.partition("\t")[2] for x in here("ls-files", "-z", "--unmerged").split("\0") if x}
+    # (Where a folder is a link by now, git takes what was in it neither as there nor as gone.)
+    top, real = os.path.realpath(checkout), functools.cache(os.path.realpath)
+    if gone := {x for x in changed if "/" in x and real(f"{checkout}/{os.path.dirname(x)}") != f"{top}/{os.path.dirname(x)}"}:
+        here("update-index", "--force-remove", "-z", "--stdin", given=gone)
+    tries = 100
+
+    def add(paths):
+        """One that can't be read is said and left out, and only that one. One that is gone since is gone."""
+        nonlocal tries
         try:
-            if changed:
-                here("add", "-A", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul", given="\0".join(sorted(changed)).encode(errors="surrogateescape"))
-            break
-        except ValueError as e:  # a file went meanwhile, so once more; or it can't be read, so without it
-            if not again:
+            return here("update-index", "--add", "--remove", "--replace", "-z", "--stdin", given=paths)
+        except ValueError as e:
+            tries -= 1
+            if not tries:
+                raise ValueError(f"too many files of {checkout} can't be read, or come and go: {e}") from None
+            if len(paths) > 1:
+                add(paths[:len(paths) // 2]), add(paths[len(paths) // 2:])
+            elif os.path.lexists(f"{checkout}/{paths[0]}"):
                 trouble(e)
+            else:
+                add(paths)
+
+    if changed - gone:
+        add(sorted(changed - gone))
     tree = here("write-tree")
     if head and tree == git(checkout, "rev-parse", "HEAD^{tree}"):
         return head
@@ -125,6 +142,11 @@ def short(path):
     """A file name for a path, and for that one only."""
     name = urllib.parse.quote(path, safe="", errors="surrogateescape")
     return name if len(name) < 200 else f"{name[:150]}-{hashlib.sha256(name.encode()).hexdigest()[:16]}"
+
+
+def elsewhere(url):
+    """Is this address on another machine? (Git's own rule: a colon before the first slash.)"""
+    return ":" in url.split("/")[0] and not url.startswith("file:")
 
 
 def ref_of(path):
@@ -150,7 +172,9 @@ def bundle(repository, checkouts, made, trouble):
             if os.path.exists(f"{repository}/{f}"):
                 shutil.copyfile(f"{repository}/{f}", f"{copy}/{f}")
         listed = lambda what, *where: [x.split(" ") for x in git(repository, "for-each-ref", f"--format={what}", *where).splitlines()]
-        remote, about["branches"] = dict(listed("%(refname) %(objectname)", "refs/remotes")), dict(listed("%(refname) %(objectname)", "refs/heads"))
+        far = [n for n, url in remotes.items() if elsewhere(url)]  # (one on this machine is gone with it, so what only that has comes along)
+        remote = {ref: x for ref, x in listed("%(refname) %(objectname)", "refs/remotes") if ref.startswith(tuple(f"refs/remotes/{n}/" for n in far))}
+        about["branches"] = dict(listed("%(refname) %(objectname)", "refs/heads"))
         # (A remote can have thousands of tags, and gives them again. Only one on a commit that was checked out here can be from here.)
         was_here = {x.split(" ", 2)[1] for log in (f"{repository}/logs/HEAD", *glob.glob(f"{glob.escape(repository)}/worktrees/*/logs/HEAD")) if os.path.exists(log)
                     for x in open(log, errors="replace") if x.count(" ") > 1}
@@ -161,7 +185,13 @@ def bundle(repository, checkouts, made, trouble):
         for checkout in checkouts:
             head, bare = commit(checkout), git(checkout, "rev-parse", "--is-bare-repository") == "true"
             branch = subprocess.run(["git", "-C", checkout, "symbolic-ref", "-q", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
-            is_now = head if bare else now(copy, checkout, head, trouble)
+            try:
+                is_now = head if bare else now(copy, checkout, head, trouble)
+            except ValueError as e:  # (what was kept of it stays, and the others go on)
+                trouble(e)
+                is_now = next((c["now"] for c in before.get("checkouts", ()) if c["path"] == path_of(checkout)), "") or head
+                if is_now and not commit(copy, is_now):
+                    git(copy, "fetch", "-q", f"{out}.bundle", ref_of(path_of(checkout)))
             about["checkouts"].append({"path": path_of(checkout), "branch": branch, "head": head, "now": is_now, "bare": bare})
             mine |= {ref_of(path_of(checkout)): is_now} if is_now else {}
             tips |= {head, *(commit(checkout, x) for x in MIDDLE)} - {""}
@@ -170,7 +200,7 @@ def bundle(repository, checkouts, made, trouble):
             about["bundle"] = before["bundle"]
         else:
             tips |= {x for ref, x in mine.items() if not ref.startswith("refs/now/")}
-            about["bundle"], cannot = pack(repository, copy, remote, mine, tips)
+            about["bundle"], cannot = pack(repository, copy, far, remote, mine, tips)
             for ref in cannot:
                 checkout = next((c for c in about["checkouts"] if ref_of(c["path"]) == ref), None)
                 if about["tags"].pop(ref, None) or checkout and checkout["now"] == checkout["head"]:
@@ -190,14 +220,14 @@ def bundle(repository, checkouts, made, trouble):
         os.replace(f"{out}.new", f"{out}.json")
 
 
-def pack(repository, copy, remote, mine, tips):
-    """Makes the bundle: what `mine` has and no remote. (Is there anything? Which of them can't be packed?)
+def pack(repository, copy, far, remote, mine, tips):
+    """Makes the bundle: what `mine` has and no remote in `far`. (Is there anything? Which of them can't be packed?)
 
     Most clones here leave out the files of old commits until they are needed. If the branch that such a commit
     was on is gone from the remote, git would have to pack what isn't here. Then the bundle builds on the commits
     that once came from the remote, instead of having them in it: it still gives those by their number."""
     beyond, cannot = [], []
-    walk = lambda folder, *a, given=b"": subprocess.run(["git", "-C", folder, "rev-list", *a, "--not", "--remotes"], input=given, capture_output=True, env=ENV)
+    walk = lambda folder, *a, given=b"": subprocess.run(["git", "-C", folder, "rev-list", *a, "--not", *(f"--remotes={n}" for n in far)], input=given, capture_output=True, env=ENV)
     for how in ("as it is", "on what came from the remote", "without what can't be packed"):
         if how == "on what came from the remote":
             given = "\n".join(sorted(tips)).encode()
@@ -236,7 +266,11 @@ def there():
     """Prints which machine this is, every file that home should have, with its size and time and whether it can be run, and what could not be kept."""
     made = f"{HOME}/{MADE}"
     os.makedirs(made, exist_ok=True)
-    print(json.dumps({"machine": machine()}))
+    only = open(f"{made}.lock", "w")
+    fcntl.flock(only, fcntl.LOCK_EX)  # one at a time: that of a connection which is gone may still be at it
+    print(json.dumps({"machine": machine()}), flush=True)  # (and if ours is gone by now, this ends here)
+    for left in glob.glob(f"{made}/tmp*"):  # by one that was killed
+        shutil.rmtree(left, ignore_errors=True)
     files, repositories, unknown = [], {}, []
     trouble = lambda *what: print(json.dumps({"trouble": " ".join(map(str, what))[:400]}))
     for top in TOPS:
@@ -247,7 +281,9 @@ def there():
                 repository = os.path.realpath(git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"))
                 if repository not in repositories:  # (the main one comes first, and some may be elsewhere)
                     known = (x[9:] for x in git(checkout, "worktree", "list", "--porcelain").splitlines() if x.startswith("worktree "))
-                    repositories[repository] = [x for x in known if os.path.exists(f"{x}/.git")] or [checkout]
+                    repositories[repository] = [x for x in known if os.path.exists(f"{x}/.git")]
+                if os.path.realpath(checkout) not in map(os.path.realpath, repositories[repository]):  # (moved or copied by hand, or a submodule)
+                    repositories[repository].append(checkout)
             except ValueError as e:
                 trouble(e)
                 unknown.append(checkout)
@@ -279,7 +315,7 @@ def there():
 
 def announced(line):
     """One file of the list from there: its name, size and time, and whether it can be run."""
-    if not isinstance(line, list) or [type(x) for x in line] != [str, int, int, int] or not all(0 <= x < 1 << 63 for x in line[1:]):
+    if not isinstance(line, list) or [type(x) for x in line] != [str, int, int, int] or not all(0 <= x < 1 << 63 for x in line[1:]) or line[0] == ALL:
         raise ValueError(f"not a file: {line!r:.100}")
     return line
 
@@ -304,15 +340,13 @@ class Spare:
         """Brings what changed. Returns how many files came."""
         self.came, self.trouble, files, start, last, failed = 0, [], 0, time.time(), None, set()
         os.makedirs(KEPT, exist_ok=True)
+        for left in glob.glob(f"{KEPT}/tmp*"):  # by one that was killed
+            os.remove(left)
         with tempfile.TemporaryFile(dir=os.path.dirname(KEPT)) as said:
             self.receive("nice -n 19 lend-spare", said, 64 << 20, 1800)
             said.seek(0)
             self.from_machine(json.loads(said.readline() or "0"))
-            try:
-                with open(f"{KEPT}/list.json") as f:
-                    self.has = json.load(f)
-            except (FileNotFoundError, ValueError):
-                self.has = {}
+            self.has = listed()
             takes = sum(x[0] for n, x in self.has.items() if not is_chat(n))
             try:
                 for line in said:
@@ -344,8 +378,9 @@ class Spare:
                         if "No such file" not in str(e):  # (gone since it was listed: what was here stays)
                             self.wrong(e)
                 if last == "all":  # (cut off, it could seem that all the rest is gone there)
+                    self.has[ALL] = [0, 0, start, 0]
                     for name in [n for n, x in self.has.items() if start - x[2] > 30 * 86400]:
-                        if os.path.isfile(f"{KEPT}/{name}") and not is_chat(name):
+                        if name != ALL and os.path.isfile(f"{KEPT}/{name}") and not is_chat(name):
                             os.remove(f"{KEPT}/{name}")
                         del self.has[name]
                 else:
@@ -459,7 +494,8 @@ class Spare:
 MINE = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}  # (with my own configuration: the remotes ask who I am)
 # What is in a bundle comes from there, so git looks closely. (These three are only old, and common.)
 STRICT = ["-c", "fetch.fsckObjects=true", *(y for x in ("badTimezone", "zeroPaddedFilemode", "missingSpaceBeforeDate") for y in ("-c", f"fetch.fsck.{x}=ignore"))]
-ID, NAME, URL = re.compile(r"[0-9a-f]{40,64}"), re.compile(r"(?!-)[^\0-\x20\x7f~^:?*\[\\]+"), re.compile(r"(https?|ssh|git|git\+ssh|file)://[^-\s]\S*|([\w.-]+@)?\w[\w.-]*:(?!:)\S+|/\S+")
+ID, NAME, URL = re.compile(r"[0-9a-f]{40,64}"), re.compile(r"(?!-)[^\0-\x20\x7f~^:?*\[\\]+"), re.compile(r"(https?|ssh|git|git\+ssh)://[^-\s]\S*|([\w.-]+@)?\w[\w.-]*:(?!:)\S+")
+FOLDER = re.compile(r"(?!-)[^\0-\x1f\x7f]+")  # (of a remote that was on that machine: nothing is fetched from it)
 
 
 def needs(kept):
@@ -496,15 +532,22 @@ def again(about, kept, to):
     first = inside(about["checkouts"][0]["path"])
     os.makedirs(first, exist_ok=True)
     git_(first, "init", "-q", *(["--bare"] if about["checkouts"][0]["bare"] else []))
-    remotes = {fits(NAME, name): fits(URL, url) for name, url in about["remotes"].items()}
-    for name, url in remotes.items():
-        git_(first, "remote", "add", name, url)
-        tries(first, "fetch", "-q", "--tags", "--force", name)  # (one may be gone by now, and two may have the same tag)
+    remotes, far = [], []
+    for name, url in about["remotes"].items():
+        try:
+            git_(first, "remote", "add", fits(NAME, name), fits(URL if elsewhere(url) else FOLDER, url))
+        except (ValueError, AttributeError) as e:  # (the rest does not need it)
+            missing.append(f"its remote {name!r:.60}: {e}")
+            continue
+        remotes.append(name)
+        if elsewhere(url):
+            far.append(name)
+            tries(first, "fetch", "-q", "--tags", "--force", name)  # (one may be gone by now, and two may have the same tag)
 
     def bring(*commits):
         """Those of a branch that is gone from its remote. GitHub still gives them by their number."""
         for x in commits:
-            for name in remotes if x and not commit(first, fits(ID, x)) else ():
+            for name in far if x and not commit(first, fits(ID, x)) else ():
                 with contextlib.suppress(ValueError):
                     git_(first, "fetch", "-q", name, x)
                     break
@@ -556,33 +599,49 @@ def earlier():
 
 
 def restore(to, source=KEPT):
-    """The folders again: every checkout from its remote, with what only the spare had, and the loose files."""
+    """The folders again: every checkout from its remote, with what only the spare had, and the loose files. What was
+    deleted there comes into a folder of its own. Returns how many repositories are not whole."""
     if os.path.isdir(to) and os.listdir(to):
         sys.exit(f"{to} has something in it. Give a folder that is new or empty")
+    if not any(os.path.isdir(f"{source}/{x}") for x in (*TOPS, MADE)):
+        sys.exit(f"nothing is kept in {source}")
     if source == KEPT and earlier():
         print("From the newest machine there. For an earlier one, give its folder as well:", *earlier())
+    has, apart, wrong = listed(source), f"{to}/deleted-there", 0
+    into = lambda name: apart if name in has and has[name][2] < has.get(ALL, [0, 0, 0])[2] else to  # (one that isn't in the list just came: its fetch was cut off)
     for top in TOPS:
-        if os.path.isdir(f"{source}/{top}"):
-            shutil.copytree(f"{source}/{top}", f"{to}/{top}", dirs_exist_ok=True)
-    wrong = 0
+        for folder, _, files in os.walk(f"{source}/{top}"):
+            for path in (f"{folder}/{f}" for f in files):
+                name = os.path.relpath(path, source)
+                os.makedirs(os.path.dirname(f"{into(name)}/{name}"), exist_ok=True)
+                shutil.copy2(path, f"{into(name)}/{name}", follow_symlinks=False)
     for path in sorted(glob.glob(f"{glob.escape(source)}/{MADE}/*.json")):
-        print(urllib.parse.unquote(os.path.basename(path)[:-5]), flush=True)
+        where = into(os.path.relpath(path, source))
+        print(urllib.parse.unquote(os.path.basename(path)[:-5]) + " (deleted there)" * (where == apart), flush=True)
         try:
             with open(path) as f:
-                missing = again(json.load(f), f"{path[:-5]}.bundle", to)
+                missing = again(json.load(f), f"{path[:-5]}.bundle", where)
         except (ValueError, LookupError, TypeError, AttributeError, OSError) as e:
             missing = [f"{type(e).__name__}: {e}"]
         for x in missing:
             print("  NOT whole:", re.sub(r"[^ -~]", "?", x))
         wrong += bool(missing)
+    if os.path.isdir(apart):
+        print(f"what was deleted there in the last 30 days is in {apart}")
     print(f"{wrong} of them are not whole. What is missing may still be in {source}/{MADE}" if wrong else "all of it")
+    return wrong
+
+
+def listed(source=KEPT):
+    try:
+        with open(f"{source}/list.json") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {}
 
 
 def show():
-    try:
-        with open(f"{KEPT}/list.json") as f:
-            has = json.load(f)
-    except FileNotFoundError:
+    if not (has := {n: x for n, x in listed().items() if n != ALL}):
         return print("nothing yet")
     kinds = {"repositories": [x for n, x in has.items() if n.startswith(f"{MADE}/")], "chats": [x for n, x in has.items() if is_chat(n)],
              "loose files": [x for n, x in has.items() if not n.startswith((*CHATS, MADE))]}

@@ -3,7 +3,10 @@ import contextlib, glob, io, json, os, re, shutil, subprocess, sys, tempfile, ti
 
 T = tempfile.mkdtemp()
 THERE, HOME, HUB = f"{T}/there/home/rounak", f"{T}/home", f"{T}/hub"
-os.environ |= {"HOME": HOME, "GIT_CONFIG_GLOBAL": f"{T}/gitconfig"}
+os.environ |= {"HOME": HOME, "GIT_CONFIG_GLOBAL": f"{T}/gitconfig", "GIT_SSH_COMMAND": f"{T}/ssh", "GIT_SSH_VARIANT": "ssh"}
+with open(f"{T}/ssh", "w") as f:  # (`hub:app.git` is on another machine, as far as git and lend know)
+    f.write(f"#!/bin/sh\nwhile [ $# -gt 2 ]; do shift; done\n[ $1 = hub ] && cd {HUB} && exec sh -c \"$2\"\n")
+os.chmod(f"{T}/ssh", 0o755)
 with open(f"{T}/gitconfig", "w") as f:
     f.write("[user]\nname = me\nemail = me@example.com\n[init]\ndefaultBranch = main\n[protocol \"file\"]\nallow = always\n")
 [os.makedirs(x) for x in (THERE, HOME, HUB)]
@@ -54,33 +57,33 @@ def looks(folder):
 
 # -- there: every kind of work that no remote has ---------------------------------------------------
 sh(f"git init -q --bare {HUB}/app.git && git init -q --bare {HUB}/clean.git && mkdir work")
-sh(f"git clone -q {HUB}/app.git app 2>/dev/null; cd app && echo one > a && echo '*.log' > .gitignore && git add . && git commit -qm one && git push -q origin main", f"{THERE}/work")
+sh(f"git clone -q hub:app.git app 2>/dev/null; cd app && echo one > a && echo '*.log' > .gitignore && git add . && git commit -qm one && git push -q origin main", f"{THERE}/work")
 app = f"{THERE}/work/app"
 sh("git checkout -qb feature && echo two > b && git add . && git commit -qm two", app)  # a commit that was never pushed
 sh("echo stashed >> a && git stash push -qm 'a name of its own' && echo again >> b && git stash -q", app)
 sh("echo changed >> a && rm b && echo staged > c && git add c && echo new > 'n e w' && ln -s a link && echo noise > x.log && mkdir -p deep/er && echo d > deep/er/d", app)
 sh(f"git worktree add -q -b other {THERE}/elsewhere/tree main && echo w >> {THERE}/elsewhere/tree/a", app)
 sh("git worktree add -q --detach ../loose-head main && cd ../loose-head && echo h > h && git add h && git commit -qm 'on no branch'", app)
-sh(f"git clone -q {HUB}/app.git group/clean && git clone -q {HUB}/app.git group/behind && cd group/clean && echo p > p && git add p && git commit -qm pushed && git push -q", f"{THERE}/work")
+sh(f"git clone -q hub:app.git group/clean && git clone -q hub:app.git group/behind && cd group/clean && echo p > p && git add p && git commit -qm pushed && git push -q", f"{THERE}/work")
 sh("git init -q lonely && cd lonely && echo l > l && git add . && git commit -qm alone && cd .. && git init -q unborn && echo u > unborn/u", f"{THERE}/work")
 sh("git init -q app/inner && echo i > app/inner/i", f"{THERE}/work")
 # (what only a tag has, and a tag that was never pushed on what was)
 sh("git checkout -q main && echo before > rebase && git add rebase && git commit -qm before && git tag before-rebase && git reset -q --hard HEAD~1 && git tag -a mine -m mine", f"{THERE}/work/group/behind")
 # (a branch that was merged and is gone from the remote, with a commit on it that was never pushed; and one without)
-sh(f"git clone -q {HUB}/app.git merged && cd merged && git checkout -qb gone && echo 1 > 1 && git add . && git commit -qm 1 && git push -qu origin gone && echo 2 > 2 && git add . && git commit -qm 2 "
+sh(f"git clone -q hub:app.git merged && cd merged && git checkout -qb gone && echo 1 > 1 && git add . && git commit -qm 1 && git push -qu origin gone && echo 2 > 2 && git add . && git commit -qm 2 "
    "&& git checkout -qb gone-too main && echo 3 > 3 && git add . && git commit -qm 3 && git push -qu origin gone-too && git push -q origin --delete gone && git fetch -q", f"{THERE}/work")
 # (a second remote that is dead, with a password in its address, and others without any)
 sh("git remote add fork https://me:SECRET@127.0.0.1:1/fork.git && git remote add ssh ssh://git@127.0.0.1:1/x.git && git config remote.nowhere.prune true && git config remote.empty.url ''", f"{THERE}/work/merged")
 # (old history that a strict git refuses)
-sh(f"""git init -q --bare {HUB}/old.git && git clone -q {HUB}/old.git old 2>/dev/null; cd old && echo o > o && git add o && tree=$(git write-tree) &&
+sh(f"""git init -q --bare {HUB}/old.git && git clone -q hub:old.git old 2>/dev/null; cd old && echo o > o && git add o && tree=$(git write-tree) &&
    c=$(printf 'tree %s\\nauthor a <a@example.com> 1 +051800\\ncommitter a <a@example.com> 1 +051800\\n\\nold\\n' $tree | git hash-object -t commit -w --literally --stdin) &&
    git reset -q --hard $c && git push -q origin main && echo n > n && git add n && git commit -qm new""", f"{THERE}/work")
 sh("cp -r old old-alone && cd old-alone && git remote remove origin", f"{THERE}/work")
 # (clones that leave files out until they are needed: a branch that is gone from the remote, one with a commit of mine on it, and a sparse one in the middle of a merge)
-sh(f"""git init -q --bare {HUB}/part.git && git -C {HUB}/part.git config uploadpack.allowFilter true && git clone -q {HUB}/part.git {T}/other 2>/dev/null; cd {T}/other &&
+sh(f"""git init -q --bare {HUB}/part.git && git -C {HUB}/part.git config uploadpack.allowFilter true && git clone -q hub:part.git {T}/other 2>/dev/null; cd {T}/other &&
    mkdir in out && echo 1 > in/a && echo 1 > out/b && git add . && git commit -qm 1 && git push -q origin main && git checkout -qb theirs && for i in 2 3 4; do echo $i > out/b; git commit -qam $i; done && git push -q origin theirs &&
    git checkout -q main && echo main > in/a && echo main > out/b && echo main > out/new && git add . && git commit -qm main""", THERE)
-sh(f"""git clone -q --filter=blob:none file://{HUB}/part.git part && cd part && git checkout -q theirs && git checkout -qb on-theirs && echo mine > mine && git add mine && git commit -qm mine && git checkout -q main &&
+sh(f"""git clone -q --filter=blob:none hub:part.git part && cd part && git checkout -q theirs && git checkout -qb on-theirs && echo mine > mine && git add mine && git commit -qm mine && git checkout -q main &&
    git -C {T}/other push -q origin main :theirs && git worktree add -q --no-checkout ../sparse -b sparse && cd ../sparse && git sparse-checkout set in && git checkout -q sparse && echo sparse > in/a && git commit -qam sparse &&
    git fetch -q --prune && ! git merge -q origin/main 2>/dev/null >&2""", f"{THERE}/work")
 # (two files renamed to one name, unresolved)
@@ -219,6 +222,104 @@ kept.fetch()
 check("a repository that was deleted there is still here", "work/names/a--b" in made(".json") & made(".bundle") and not kept.trouble, *kept.trouble)
 this = home(f"{K}/machine")
 
+# -- what a review found ------------------------------------------------------------------------------
+def about(path):
+    """What is kept of the checkout there: (its list's entry, {file: what is in it})."""
+    for f in glob.glob(f"{HOME}/{K}/{spare.MADE}/*.json"):
+        for c in json.load(open(f))["checkouts"]:
+            if c["path"] == path:
+                sh(f"rm -rf {T}/look && git init -q --bare {T}/look && git -C {T}/look fetch -q hub:app.git '+refs/*:refs/hub/*' && [ ! -e '{f[:-5]}.bundle' ] || git -C {T}/look fetch -q '{f[:-5]}.bundle' '+refs/*:refs/its/*'", T)
+                return c, {x: sh(f"git show {c['now']}:'{x}'", f"{T}/look") for x in sh(f"git ls-tree -r --name-only {c['now']}", f"{T}/look").splitlines()}
+    return None, {}
+
+
+def in_here(act):
+    """`lend-spare` runs in this process, and `act(folder, args)` before each git that it starts."""
+    real, was = spare.git, spare.HOME
+
+    def git_(folder, *args, **more):
+        act(folder, args)
+        return real(folder, *args, **more)
+
+    def receive_(command, f, most, timeout=60):
+        if "lend-spare" not in command:
+            return receive(command, f, most, timeout)
+        spare.git, spare.HOME = git_, THERE
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                spare.there()
+        finally:
+            spare.git, spare.HOME = real, was
+        return f.write(out.getvalue().encode())
+
+    kept.receive = receive_
+    kept.fetch()
+    kept.receive = receive
+
+
+sh("git clone -q hub:app.git busy && cd busy && mkdir folder && echo x > folder/x && echo y > folder/y && git add . && git commit -qm folder && git worktree add -q ../busy-2 -b busy-2", f"{THERE}/work")
+write("work/busy/work.py", "hours of it"), write("work/busy-2/more.py", "more hours"), kept.fetch()
+check("a checkout with work in it", about("work/busy")[1].get("work.py") == "hours of it" and not kept.trouble, *kept.trouble)
+vanish = [f"{THERE}/work/busy/short-{i}" for i in range(9)]
+
+
+def goes(folder, args):
+    if "update-index" in args and folder.endswith("/busy"):
+        [os.remove(x) for x in vanish if os.path.exists(x)]
+
+
+[write(os.path.relpath(x, THERE), "x") for x in vanish]
+write("work/busy/work.py", "hours of it, and more")
+in_here(goes)
+check("files that go between the look and their turn: all the rest is here", about("work/busy")[1].get("work.py") == "hours of it, and more" and not kept.trouble and not [x for x in about("work/busy")[1] if "short" in x], *kept.trouble)
+sh("mv folder elsewhere && ln -s elsewhere folder && echo changed > a", f"{THERE}/work/busy")
+kept.fetch()
+check("a folder that is a link by now", about("work/busy")[1].keys() >= {"a", "work.py", "folder", "elsewhere/x", "elsewhere/y"} and about("work/busy")[1]["a"] == "changed" and "folder/x" not in about("work/busy")[1] and not kept.trouble, about("work/busy"), *kept.trouble)
+
+
+def breaks(folder, args):
+    if "write-tree" in args and folder.endswith("/busy"):
+        raise ValueError("git write-tree in busy: it can't")
+
+
+write("work/busy/work.py", "newer"), write("work/busy-2/more.py", "newer, too")
+in_here(breaks)
+check("one that can't be looked at: what was kept of it stays, the other one of its repository comes, and it is said",
+      about("work/busy")[1].get("work.py") == "hours of it, and more" and about("work/busy-2")[1].get("more.py") == "newer, too" and "it can't" in " ".join(kept.trouble), about("work/busy"), about("work/busy-2"), *kept.trouble)
+kept.fetch()
+check("and next time it does", about("work/busy")[1].get("work.py") == "newer" and not kept.trouble, *kept.trouble)
+
+# Checkouts that `git worktree list` does not name.
+sh("mv busy-2 busy-moved && cp -r busy-moved busy-copied", f"{THERE}/work")
+sh(f"git clone -q --separate-git-dir {THERE}/elsewhere/apart.git hub:app.git apart && git -C apart worktree add -q ../apart-2 -b apart-2", f"{THERE}/work")
+sh("git init -q outer && cd outer && git -c protocol.file.allow=always submodule --quiet add hub:app.git sub && git commit -qm sub && git -C sub worktree add -q ../../sub-2 -b sub-2", f"{THERE}/work")
+new = ("busy-moved", "busy-copied", "apart", "apart-2", "outer/sub", "sub-2")
+[write(f"work/{x}/work.py", f"in {x}") for x in new]
+kept.fetch()
+check("moved, copied, apart from its repository, a submodule: each is here with its work", [about(f"work/{x}")[1].get("work.py") for x in new] == [f"in {x}" for x in new] and not kept.trouble, [about(f"work/{x}")[0] for x in new], *kept.trouble)
+
+# A remote that is a folder on that machine is gone with it.
+sh("git clone -q hub:app.git first && cd first && git checkout -qb topic && echo 1 > t && git add . && git commit -qm 'topic, first way' && git clone -q . ../second 2>/dev/null && echo 2 > t && git commit -qa --amend -m 'topic, better' && git reflog expire --expire=now --all", f"{THERE}/work")
+sh("echo mine > mine && git add . && git commit -qm 'on the first way' && git remote add beside ../first && git remote add 'by-file' file:///nowhere/x.git", f"{THERE}/work/second")
+write("work/second/work.py", "uncommitted")
+
+# A folder that was a repository and is none any more; and one whose place another repository's checkout has now.
+sh("git clone -q hub:app.git report && git init -q zold && cd zold && echo o > o && git add . && git commit -qm old && git worktree add -q ../fix -b fix && echo old > ../fix/x", f"{THERE}/work")
+kept.fetch()
+sh("rm -rf report/.git zold fix && echo 'three weeks' > report/a && git init -q znew && cd znew && echo n > n && git add . && git commit -qm new && git worktree add -q ../fix -b fix && echo today > ../fix/x", f"{THERE}/work")
+kept.fetch()
+check("all of that is copied", not kept.trouble, *kept.trouble)
+
+# What one that was killed left; and two at once.
+os.makedirs(f"{THERE}/{spare.MADE}/tmpkilled"), write(f"{K}/tmpkilled", "x", HOME)
+kept.fetch()
+check("nothing is left by one that was killed", not glob.glob(f"{THERE}/{spare.MADE}/tmp*") + glob.glob(f"{HOME}/{K}/tmp*"))
+slow_one = subprocess.Popen([sys.executable, "-c", f"import fcntl, time; f = open('{THERE}/{spare.MADE}.lock', 'w'); fcntl.flock(f, fcntl.LOCK_EX); print(flush=True); time.sleep(1.5)"], stdout=subprocess.PIPE)
+slow_one.stdout.readline()
+second = time.time()
+kept.fetch()
+check("one at a time there", slow_one.wait(9) == 0 and time.time() - second > 1 and not kept.trouble, *kept.trouble)
+
 # -- that machine is gone ---------------------------------------------------------------------------
 os.rename(f"{T}/there", f"{T}/gone")
 again = f"{T}/again"
@@ -233,9 +334,10 @@ def restore(*where):
 
 said = restore(again)
 trouble = [x for x in said.split("\n") if "NOT whole" in x]
-check("all of it is back but the remotes that are dead", len(trouble) == 2 and all("127.0.0.1" in x for x in trouble), said)
+check("all of it is back but the remotes that are dead", len(trouble) == 2 and "127.0.0.1" in trouble[0] and "Could not read from remote" in trouble[1], said)
+check("what was deleted there is back on its own", "work/names/a--b (deleted there)" in said and f"{again}/deleted-there" in said and not os.path.exists(f"{again}/work/names/a--b"), said)
 for x, was in before.items():
-    now_ = looks(f"{again}/{x}")
+    now_ = looks(f"{again}/{'deleted-there/' * (x == 'work/names/a--b')}{x}")
     if x == "work/app":  # (what was staged is no longer; what is ignored is made again)
         was = (sh("git reset -q", f"{T}/gone/home/rounak/{x}"), looks(f"{T}/gone/home/rounak/{x}"))[1].replace("\nx.log", "")
     if x == "work/group/behind":  # (its branch was behind its remote, and is so again)
@@ -245,6 +347,11 @@ for x, was in before.items():
         was, now_ = ([y for y in z.split("\n") if re.match(r"##|refs/|[0-9a-f]{40}", y)] for z in (was, now_))
         check(f"and its files: {x}", all(open(f"{T}/gone/home/rounak/{x}/{y}").read() == open(f"{again}/{x}/{y}").read() for y in ("in/a", "wzy"[0], "z", "y") if os.path.exists(f"{T}/gone/home/rounak/{x}/{y}")))
     check(f"back as it was: {x}", now_ == was, was, "---", now_)
+has = lambda path: open(f"{again}/{path}").read().strip() if os.path.exists(f"{again}/{path}") else None
+check("a clone of a clone, with what only its first one had", sh("git log --format=%s", f"{again}/work/second").splitlines()[:2] == ["on the first way", "topic, first way"] and has("work/second/work.py") == "uncommitted" and sh("git remote", f"{again}/work/second").split() == ["beside", "by-file", "origin"], sh("git log --format=%s", f"{again}/work/second"))
+check("work that went on without its repository", has("work/report/a") == "three weeks" and not os.path.exists(f"{again}/work/report/.git") and has("deleted-there/work/report/a") == "one", has("work/report/a"))
+check("a place that is another one's now", has("work/fix/x") == "today" and has("deleted-there/work/fix/x") == "old" and not os.path.exists(f"{again}/work/fix.loose"), has("work/fix/x"))
+check("and those that were moved or copied", [has(f"work/{x}/work.py") for x in new] == [f"in {x}" for x in new], [has(f"work/{x}/work.py") for x in new])
 tags = sh("git for-each-ref --format='%(refname) %(objecttype)' refs/tags; git log -1 --format=%s before-rebase", f"{again}/work/group/behind")
 check("a tag on what nothing else has, and one that was never pushed", tags == "refs/tags/before-rebase commit\nrefs/tags/mine tag\nbefore", tags)
 check("a bare one", sh("git log -1 --format=%s main && git rev-parse --is-bare-repository", f"{again}/work/bare.git") == "new\ntrue")
@@ -347,6 +454,12 @@ for machine in ("4" * 32, "../../x", None, 5):
     check(f"and no more than two of them: {machine!r:.12}", "nothing" in str(said) and home(f"{K}/work/first") == "3rd", said)
 said = restore(f"{T}/of-the-first", f"{HOME}/{K}.1")
 check("an earlier one's can be restored", open(f"{T}/of-the-first/work/first").read() == "of the first")
+for nothing in (f"{T}/nowhere", T):
+    try:
+        said = restore(f"{T}/of-nothing", nothing)
+    except SystemExit as e:
+        said = str(e)
+    check("nothing is no copy", said == f"nothing is kept in {nothing}", said)
 said = restore(f"{T}/of-the-last")
 check("and is named when the last one's is", f"{K}.1" in said and f"{K}.2" in said, said)
 check("nothing half-done is left", not [x for x in os.listdir(f"{HOME}/{K}") if x.startswith("tmp")], os.listdir(f"{HOME}/{K}"))
