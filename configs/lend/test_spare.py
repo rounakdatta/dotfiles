@@ -1,5 +1,5 @@
 """python3 test_spare.py: work on another computer, which is then gone. What only it had must come back from here."""
-import contextlib, glob, io, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse
+import contextlib, glob, io, json, os, re, shutil, subprocess, sys, tempfile, time, types, urllib.parse
 
 T = tempfile.mkdtemp()
 THERE, HOME, HUB = f"{T}/there/home/rounak", f"{T}/home", f"{T}/hub"
@@ -233,9 +233,12 @@ def about(path):
     return None, {}
 
 
-def in_here(act):
-    """`lend-spare` runs in this process, and `act(folder, args)` before each git that it starts."""
-    real, was = spare.git, spare.HOME
+def in_here(act=lambda *_: None, dies=()):
+    """`lend-spare` runs in this process, and `act(folder, args)` before each git that it starts. One with all the words of `dies` is killed."""
+    real, was, usual = spare.git, spare.HOME, spare.subprocess
+
+    def start(args, **more):
+        return subprocess.CompletedProcess(args, -9, b"", b"") if dies and {*dies} <= {*args} else subprocess.run(args, **more)
 
     def git_(folder, *args, **more):
         act(folder, args)
@@ -244,12 +247,12 @@ def in_here(act):
     def receive_(command, f, most, timeout=60):
         if "lend-spare" not in command:
             return receive(command, f, most, timeout)
-        spare.git, spare.HOME = git_, THERE
+        spare.git, spare.HOME, spare.subprocess = git_, THERE, types.SimpleNamespace(run=start)
         try:
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 spare.there()
         finally:
-            spare.git, spare.HOME = real, was
+            spare.git, spare.HOME, spare.subprocess = real, was, usual
         return f.write(out.getvalue().encode())
 
     kept.receive = receive_
@@ -288,6 +291,21 @@ check("one that can't be looked at: what was kept of it stays, the other one of 
       about("work/busy")[1].get("work.py") == "hours of it, and more" and about("work/busy-2")[1].get("more.py") == "newer, too" and "it can't" in " ".join(kept.trouble), about("work/busy"), about("work/busy-2"), *kept.trouble)
 kept.fetch()
 check("and next time it does", about("work/busy")[1].get("work.py") == "newer" and not kept.trouble, *kept.trouble)
+
+# A git that is killed has said nothing: what it did not name is not taken for gone.
+files = lambda: {x: open(f"{HOME}/{K}/{spare.MADE}/{x}", "rb").read() for x in os.listdir(f"{HOME}/{K}/{spare.MADE}") if x.startswith("work%2Fapp.")}
+for i, dies in enumerate((("refs/stash^{commit}",), ("HEAD^{commit}", app), ("--get-regexp",), ("symbolic-ref", app), ("refs/heads",), ("update-index",), ("write-tree",), ("commit-tree",), ("bundle",))):
+    had = files()
+    write("work/app/n e w", f"new, {i}"), in_here(dies=dies)
+    said, now_ = " ".join(kept.trouble), about("work/app")[1].get("n e w")
+    kept.fetch()
+    check(f"git is killed at {dies[0]}: what was kept stays, it is said, and next time it comes", "killed" in said and now_ != f"new, {i}" and {*had} == {*files()} and not kept.trouble and about("work/app")[1]["n e w"] == f"new, {i}", said, now_, *kept.trouble)
+    check("  with its stashes, branches and remotes", (x := json.loads(files()["work%2Fapp.json"]))["remotes"] == {"origin": "hub:app.git"} and len(x["branches"]) == 3 and x["checkouts"][0]["branch"] == "feature" and "refs/stashes/1" in sh(f"git bundle list-heads {HOME}/{K}/{spare.MADE}/work%2Fapp.bundle"), x)
+if os.getuid():
+    write("work/plans/closed/x", "x"), os.chmod(f"{THERE}/work/plans/closed", 0)
+    kept.fetch()
+    check("a folder that can't be read is said", "plans/closed: Permission denied" in " ".join(kept.trouble), *kept.trouble)
+    os.chmod(f"{THERE}/work/plans/closed", 0o755), shutil.rmtree(f"{THERE}/work/plans/closed"), kept.fetch()
 
 # Checkouts that `git worktree list` does not name.
 sh("mv busy-2 busy-moved && cp -r busy-moved busy-copied", f"{THERE}/work")

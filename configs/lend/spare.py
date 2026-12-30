@@ -40,16 +40,22 @@ def room(size=0):
     return disk.free - size > min(FREE, disk.total // 10)
 
 
+def run(folder, *args, given=b"", env=ENV):
+    done = subprocess.run(["git", "-C", folder, *args], capture_output=True, input=given, env=env)
+    if done.returncode < 0:  # (when there is too little memory, say. Then what it did not print is no answer)
+        raise ValueError(f"a git in {folder} was killed")
+    return done
+
+
 def git(folder, *args, index=None, given=None, env=ENV):
-    done = subprocess.run(["git", "-C", folder, *args], capture_output=True, input=given or b"", env=env | ({"GIT_INDEX_FILE": index} if index else {}))
+    done = run(folder, *args, given=given or b"", env=env | ({"GIT_INDEX_FILE": index} if index else {}))
     if done.returncode:
         raise ValueError(f"git {next(x for x in args if x[0] != '-' and '=' not in x)} in {folder}: {done.stderr.decode(errors='replace').strip()[-300:]}")
     return done.stdout.decode(errors="surrogateescape").strip("\n")
 
 
 def commit(folder, name="HEAD"):
-    done = subprocess.run(["git", "-C", folder, "rev-parse", "-q", "--verify", "--end-of-options", f"{name}^{{commit}}"], capture_output=True, text=True, env=ENV)
-    return done.stdout.strip()  # nothing: there is none
+    return run(folder, "rev-parse", "-q", "--verify", "--end-of-options", f"{name}^{{commit}}").stdout.decode().strip()  # nothing: there is none
 
 
 # -- there -----------------------------------------------------------------------------------------
@@ -61,14 +67,17 @@ def small(path):
         return True  # (deleted, which is a change too)
 
 
-def look(top):
+def look(top, trouble):
     """The checkouts in a folder, and the files that are in none."""
     checkouts, loose, todo = [], [], [(top, False)]
     while todo:
         folder, inside = todo.pop()
         try:
             found = sorted(os.scandir(folder), key=lambda e: e.name)
-        except OSError:
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            inside or trouble(f"{folder}:", e.strerror)  # (in a repository it is git that says so)
             continue
         names = {e.name for e in found}
         if bare := {"HEAD", "objects", "refs"} <= names:
@@ -86,7 +95,7 @@ def look(top):
 
 def settings(repository, which):
     """What its configuration has of these: {name: {word: value}}."""
-    done, out = subprocess.run(["git", "-C", repository, "config", "-z", "--get-regexp", which], capture_output=True, env=ENV), {}
+    done, out = run(repository, "config", "-z", "--get-regexp", which), {}
     for line in done.stdout.decode(errors="surrogateescape").split("\0"):
         key, _, value = line.partition("\n")
         if value:
@@ -184,7 +193,7 @@ def bundle(repository, checkouts, made, trouble):
             mine |= {f"refs/stashes/{i}": x for i, x in enumerate(git(repository, "log", "-g", "--format=%H", "refs/stash").splitlines())}
         for checkout in checkouts:
             head, bare = commit(checkout), git(checkout, "rev-parse", "--is-bare-repository") == "true"
-            branch = subprocess.run(["git", "-C", checkout, "symbolic-ref", "-q", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+            branch = run(checkout, "symbolic-ref", "-q", "--short", "HEAD").stdout.decode(errors="surrogateescape").strip()
             try:
                 is_now = head if bare else now(copy, checkout, head, trouble)
             except ValueError as e:  # (what was kept of it stays, and the others go on)
@@ -227,7 +236,7 @@ def pack(repository, copy, far, remote, mine, tips):
     was on is gone from the remote, git would have to pack what isn't here. Then the bundle builds on the commits
     that once came from the remote, instead of having them in it: it still gives those by their number."""
     beyond, cannot = [], []
-    walk = lambda folder, *a, given=b"": subprocess.run(["git", "-C", folder, "rev-list", *a, "--not", *(f"--remotes={n}" for n in far)], input=given, capture_output=True, env=ENV)
+    walk = lambda folder, *a, given=b"": run(folder, "rev-list", *a, "--not", *(f"--remotes={n}" for n in far), given=given)
     for how in ("as it is", "on what came from the remote", "without what can't be packed"):
         if how == "on what came from the remote":
             given = "\n".join(sorted(tips)).encode()
@@ -274,7 +283,7 @@ def there():
     files, repositories, unknown = [], {}, []
     trouble = lambda *what: print(json.dumps({"trouble": " ".join(map(str, what))[:400]}))
     for top in TOPS:
-        checkouts, loose = look(f"{HOME}/{top}")
+        checkouts, loose = look(f"{HOME}/{top}", trouble)
         files += loose
         for checkout in checkouts:
             try:
@@ -559,7 +568,7 @@ def again(about, kept, to):
     for ref, at in {**about["branches"], **about["tags"]}.items():
         if not ref.startswith(("refs/heads/", "refs/tags/")):
             raise ValueError(f"not a branch: {ref!r:.100}")
-        if subprocess.run(["git", "-C", first, "cat-file", "-e", fits(ID, at)], capture_output=True).returncode:
+        if run(first, "cat-file", "-e", fits(ID, at)).returncode:
             missing.append(f"{ref}: neither the copy nor a remote has {at[:12]}")
         else:
             tries(first, "update-ref", ref, at)
