@@ -154,6 +154,20 @@ for what, lines in {"no number": ["x 0", "all", ""], "cut off": [f"{number} 0", 
 _, _, names, _ = moving.Moving(says(f"{number} 0", "1 1.0 ../../x", "1 1.0 .ssh/id", "1 1.0 .azure/../../x.json", "99999999999 1.0 .claude.json", "1 1.0 .azure/ok.json", "all", "")).look()
 check("names that lead elsewhere, and too much of it", list(names) == [".azure/ok.json"], names)
 
+more = [f"33000000 {i}.0 .paseo/agents/x/{i}.json" for i in range(100)]
+_, _, names, _ = moving.Moving(says(f"{number} 0", *more, "all", "")).look()
+check("many files that are too much together", len(names) == (1 << 30) // 33000000, len(names))
+import gzip
+bomb = gzip.compress(b"SQLite format 3\0" + bytes(600 << 20), 1)
+liar = moving.Moving(lambda command, f, *a: f.write(f"{number} 0\n100 1.0 {moving.DATABASE} \nall\n".encode() if command == moving.LOOK else bomb))
+liar.has.pop(moving.DATABASE, None)
+was = open(f"{moving.KEPT}/.paseo/paseo.db.gz", "rb").read()
+try:
+    liar.keep()
+    check("a database that unpacks to no end: refused", False)
+except ValueError as e:
+    check("a database that unpacks to no end: refused, and what was here stays", "larger than it said" in str(e) and open(f"{moving.KEPT}/.paseo/paseo.db.gz", "rb").read() == was and not [x for x in os.listdir(moving.KEPT) if x.startswith("tmp")], e)
+
 shutil.rmtree(T)
 print("all right" if not bad else f"{len(bad)} bad: {bad}")
 sys.exit(bool(bad))

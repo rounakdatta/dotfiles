@@ -24,8 +24,8 @@ FILES = (
     ".paseo/plugin-settings/*/*", ".paseo/plugin-data/*/*",
 )
 DATABASE = ".paseo/paseo.db"  # (what was said, as the app shows it: open all the time, so a copy is made of it there)
-LARGEST = 32 << 20  # bytes of a file; for the database, unpacked, 100 times that
-MOST = 20_000  # files
+LARGEST = 32 << 20  # bytes of a file
+MOST = 20_000, 1 << 30  # files, and bytes of all of them; and the same bytes again for the packed database
 GONE = 86400  # one that is gone there for so long isn't given any more, and after 30 of these goes here too
 
 # (there: its number and how many chats it has, then each file with its size and time. `ln`: spare.machine may be at it as well)
@@ -104,12 +104,12 @@ class Moving:
         first = re.fullmatch(r"([0-9a-f]{32}) (\d+)", lines[0])
         if not first or lines[-2:] != ["all", ""]:
             raise ValueError("it does not say which machine it is and what it has")
-        there, database = {}, None
+        there, database, all_ = {}, None, 0
         for size, at, name in (x.split(" ", 2) for x in lines[1:-2]):
             if name.startswith(f"{DATABASE} ") or name == DATABASE:
                 database = [f"{size} {at} {name}", int(size)]
-            elif fits(name) and int(size) <= LARGEST and len(there) < MOST:
-                there[name] = [int(size), int(at.replace(".", ""))]
+            elif fits(name) and 0 <= int(size) <= LARGEST and len(there) < MOST[0] and all_ + int(size) <= MOST[1]:
+                there[name], all_ = [int(size), int(at.replace(".", ""))], all_ + int(size)
         return first[1], int(first[2]), there, database
 
     def arrive(self):
@@ -166,13 +166,17 @@ class Moving:
             return
         with tempfile.NamedTemporaryFile(dir=KEPT, delete=False) as f:
             try:
-                self.receive(COPY, f, 100 * LARGEST, 1800)
+                if self.receive(COPY, f, MOST[1], 1800) >= MOST[1]:
+                    raise ValueError("what was said in the chats there is too much for here")
                 f.seek(0)
                 with gzip.open(f) as whole:  # (its end says whether all of it came)
                     if whole.read(16) != b"SQLite format 3\0":
                         raise ValueError("that is no database")
-                    while whole.read(1 << 20):
-                        pass
+                    left = 2 * seen[1] + (256 << 20)  # (it grows while it is copied, but a small one can't unpack to no end)
+                    while left > 0 and (part := whole.read(1 << 20)):
+                        left -= len(part)
+                    if left <= 0:
+                        raise ValueError("that database is larger than it said")
                 os.fsync(f.fileno())
                 os.makedirs(os.path.dirname(f"{KEPT}/{DATABASE}"), mode=0o700, exist_ok=True)
                 os.replace(f.name, f"{KEPT}/{DATABASE}.gz")

@@ -695,6 +695,8 @@ def keep_moving(connection):
                 continue
             connection.known = p
             last = time.time()
+            if not spare.room():
+                raise ConnectionError("this disk is nearly full, so nothing comes over")
             what.keep()
             write_status(moving=time.time(), unmoved="")
         except Exception as e:
