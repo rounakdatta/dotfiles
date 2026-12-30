@@ -425,20 +425,21 @@ class Notes:
 
     def old_in_hand(self, f, mine, base):
         """A writer reads a note, thinks, and writes it back whole. If we wrote in it in between, what we brought is gone from it: then the
-        note to compare with is the one that they had read. The lines in which the two differ tell which one that was: most are as in the
-        older one, and of ours they have none that says much. (If somebody takes out what just came and does more than that, it comes back
-        once. But who does no more than that means it, and so does who makes a note as it was before, or writes all of it anew. If all of
-        the note came, that may be somebody who had not seen that there is one now: for ten minutes.)"""
+        note to compare with is the one that they had read. The lines in which the two differ tell which one that was. What is said in other
+        words by now they may have from either, but in the first minute rather from the older one: so nothing is lost, and at worst a line
+        is there twice, once. (Who takes out what just came, and does more than that, sees it come back once. Who does no more than that
+        means it, and so does who makes a note as it was before, or writes all of it anew. If all of the note came, that may be somebody
+        who had not seen that there is one now: for ten minutes.)"""
         found, has, now = [], words(mine or ""), words(base or "")
         for before, when in self.gave.get(f, []) if mine is not None and mine != base else ():
-            had = words(before)
-            if not had and time.time() - when > 600:
-                continue
+            had, ago = words(before), time.time() - when
             if has in (had, now - (now - had - has)):
                 return base
-            both, differ, others = had & now, had ^ now, has - had - now
-            ours = [x for x in differ if (x in has) == (x in now) or x in now and any(alike(x, y) for y in others)]
-            if len(ours) * 2 < len(differ) and not any(len(x.split()) > 3 for x in ours if x in now) and (len(both & has) * 2 > len(both) if both else not ours):
+            both, differ = had & now, had ^ now
+            again = {x for x in differ - has if any(alike(x, y) for y in has - had - now)}
+            older, newer = ({x for x in differ - again if (x in has) == (x in those)} for those in (had, now))
+            newer |= {x for x in again & now if ago > 60}
+            if differ and len(older) + (ago < 60) > len(newer) and not any(len(x.split()) > 3 for x in newer & now & has) and (len(both & has) * 2 > len(both) if both else not newer and ago < 600):
                 found.append((len(had - has), before))
         self.saved += bool(found)
         return min(reversed(found), key=lambda x: x[0])[1] if found else base  # (the newest of those from which the least is gone)

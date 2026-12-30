@@ -331,24 +331,30 @@ check("whoever takes it out once more means it", read(away, name) == read(home, 
 write(away, name, "that too\n", "a"), settled(), later(3601), write(home, name, "old\nfrom here\n"), settled()
 check("and so does who takes out what came an hour ago", read(away, name) == read(home, name) == "old\nfrom here\n", read(home, name), read(away, name))
 
-# The same in other ways. (Each: what was in it, what comes from there, what is written here then by whoever had read the first or the second, and what both must have.)
+# The same in other ways. (Each: what was in it, what comes from there, what is written here then by whoever had read the first or the second, or how many seconds pass, and what both must have.)
 INDEX, WAITS, OUT = "- [one](one.md) — a fact that stays\n- [two](two.md) — another one\n", "- [release](release.md) — it waits for a review\n", "- [release](release.md) — it is out\n"
+FIVE = [f"- [n{i}](n{i}.md) — hook {i}\n" for i in range(5)]
 for what, was, comes, *writes, both in (
         ("both write a line that is in many notes", "# How to\n- one\n- two\n", "Deploy:\n```\nmake deploy\n```\n", "# How to\n- one\n- two\nTest:\n```\nmake test\n```\n", {"# How to", "- one", "- two", "Deploy:", "make deploy", "Test:", "make test"}),
         ("two had read it", "- one\n- two\n", "- from there\n", "- one\n- two\n- first\n", "- one\n- two\n- second\n", {"- one", "- two", "- from there", "- first", "- second"}),
         ("and lend starts anew", "- one\n- two\n", "- from there\n", None, "- one\n- two\n- here\n", {"- one", "- two", "- from there", "- here"}),
         ("it takes out what just came", INDEX, WAITS, INDEX, {*INDEX.splitlines()}),
-        ("or says it in other words", INDEX, WAITS, INDEX + OUT, {*(INDEX + OUT).splitlines()}),
+        ("or says it in other words", INDEX, WAITS, 61, INDEX + OUT, {*(INDEX + OUT).splitlines()}),
+        ("so quickly that both sides may have said it at once", INDEX, WAITS, INDEX + OUT, {*(INDEX + WAITS + OUT).splitlines()}),
+        ("three lines come in other words, and one of them is in yet other words here", "".join(FIVE), lambda s: s.replace("hook 0", "hook 0a").replace("hook 2", "hook 2a").replace("hook 4", "hook 4a"), "".join(FIVE).replace("hook 2", "hook 2b"),
+         {x.strip().replace("hook 0", "hook 0a").replace("hook 2", f"hook 2{y}").replace("hook 4", "hook 4a") for x in FIVE for y in "ab"}),
         ("or takes that out, and more", INDEX, "a line that says something\nand another one that does\n", INDEX.replace("another one", "this") + "and another one that does\n", {*(INDEX.replace("another one", "this") + "and another one that does").splitlines()}),
         ("or writes all of it anew", INDEX, WAITS, "now all of it is in other words\n", {"now all of it is in other words"}),
         ("nobody had seen the one that came", None, "all of this is from there\n", "and all of this from here\n", {"all of this is from there", "and all of this from here"})):
     name = f"hand{n['hand']}.md"
     n["hand"] += 1
-    was is None or write(home, name, was), settled(), write(away, name, comes, "a"), settled()
-    assert comes in read(home, name)
+    was is None or write(home, name, was), settled(), write(away, name, comes(was) if callable(comes) else (was or "") + comes), settled()
+    assert read(home, name) == read(away, name) != was
     for new in writes:
         if new is None:
             home = notes.Notes(home.live, home.kept)
+        elif isinstance(new, int):
+            later(new)
         else:
             write(home, name, new), settled()
     now = [{x for x in read(side, name).splitlines() if x != "```"} for side in (home, away)]
