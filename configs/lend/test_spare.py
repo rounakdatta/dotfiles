@@ -88,6 +88,7 @@ sh(f"""git clone -q --filter=blob:none hub:part.git part && cd part && git check
    git fetch -q --prune && ! git merge -q origin/main 2>/dev/null >&2""", f"{THERE}/work")
 # (two files renamed to one name, unresolved)
 sh("""git init -q renames && cd renames && seq 9 > x && seq 20 30 > y && git add . && git commit -qm 1 && git checkout -qb b && git mv x z && git commit -qam b && git checkout -q main && git mv x w && git commit -qam a && ! git merge -q b >/dev/null 2>&1""", f"{THERE}/work")
+sh(f"mkdir -p {THERE}/.cache/claude-ptc && git clone -q hub:app.git {THERE}/.cache/claude-ptc/own && echo own > {THERE}/.cache/claude-ptc/own/work.py && git clone -q hub:app.git .hidden && echo hidden > .hidden/work.py", f"{THERE}/work")
 sh("mkdir names && cd names && git init -q a--b && echo 1 > a--b/1 && mkdir a && git init -q a/b && echo 2 > a/b/2", f"{THERE}/work")
 sh(f"git init -q --bare bare.git && git -C old push -q ../bare.git main", f"{THERE}/work")
 sh(f"git -C group/clean worktree add -q --detach {T}/far-away && echo far > {T}/far-away/far", f"{THERE}/work")
@@ -110,7 +111,7 @@ write(f"{W}/both.jsonl", "same start\nhere\n", HOME)
 write(f"{W}/moved.jsonl", "x" * 9000 + "\nand on\n")
 write(f"{W}/moved.jsonl", "x" * 9000 + "\n", HOME)
 before = {x: looks(f"{THERE}/{x}") for x in ("work/app", "elsewhere/tree", "work/loose-head", "work/group/clean", "work/group/behind", "work/lonely", "work/unborn", "work/app/inner", "work/merged",
-                                             "work/old", "work/old-alone", "work/part", "work/sparse", "work/renames", "work/names/a--b", "work/names/a/b")}
+                                             "work/old", "work/old-alone", "work/part", "work/sparse", "work/renames", "work/names/a--b", "work/names/a/b", ".cache/claude-ptc/own", "work/.hidden")}
 objects = sh("find . -path '*/.git/*' -type f | sort | xargs sha1sum")
 
 # -- it comes home ----------------------------------------------------------------------------------
@@ -128,7 +129,7 @@ check("loose files", home(f"{K}/work/notes.txt") == "loose" and home(f"{K}/work/
 check("no huge ones, no links, nothing that is made again", sorted(os.listdir(f"{HOME}/{K}/work/plans")) == ["a"], os.listdir(f"{HOME}/{K}/work/plans"))
 made = lambda kind: {urllib.parse.unquote(x.removesuffix(kind)) for x in os.listdir(f"{HOME}/{K}/{spare.MADE}") if x.endswith(kind)}
 check("a list of every repository", made(".json") == {"work/app", "work/app/inner", "work/group/clean", "work/group/behind", "work/lonely", "work/unborn", "work/merged", "work/old", "work/old-alone",
-                                                     "work/part", "work/renames", "work/names/a--b", "work/names/a/b", "work/bare.git"}, made(".json"))
+                                                     "work/part", "work/renames", "work/names/a--b", "work/names/a/b", "work/bare.git", ".cache/claude-ptc/own", "work/.hidden"}, made(".json"))
 check("a worktree outside of its home", f"{T}/far-away" in open(f"{HOME}/{K}/{spare.MADE}/work%2Fgroup%2Fclean.json").read())
 sh(f"git worktree remove --force {T}/far-away", f"{THERE}/work/group/clean")
 kept.fetch()

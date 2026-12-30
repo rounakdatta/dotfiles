@@ -787,7 +787,7 @@ def go_on(source):
         say(f"{title}{'' if not missing else ': NOT whole: ' + '; '.join(missing)[:600]}")
         return missing
 
-    todo = [x for x in sorted(glob.glob(f"{glob.escape(source)}/{MADE}/*.json")) if was_there(os.path.relpath(x, source))]
+    todo = [x for x in lists(source) if was_there(os.path.relpath(x, source))]
     far = [x for x in todo if not alone(x)]
     with concurrent.futures.ThreadPoolExecutor(6) as several:
         wrong = [bool(x) for x in several.map(one, far)]
@@ -800,6 +800,13 @@ def alone(path):
     with contextlib.suppress(OSError, ValueError, LookupError, TypeError, AttributeError), open(path) as f:
         return not any(map(elsewhere, json.load(f)["remotes"].values()))
     return True
+
+
+def lists(source):
+    """That of every repository. (Not with a glob: it passes over names with a dot in front, and .cache/claude-ptc has one.)"""
+    with contextlib.suppress(FileNotFoundError):
+        return [f"{source}/{MADE}/{x}" for x in sorted(os.listdir(f"{source}/{MADE}")) if x.endswith(".json")]
+    return []
 
 
 def earlier():
@@ -825,7 +832,7 @@ def restore(to, source=KEPT):
                 shutil.copy2(path, f"{into(name)}/{name}", follow_symlinks=False)
 
     others = []
-    for path in sorted(glob.glob(f"{glob.escape(source)}/{MADE}/*.json"), key=lambda x: (alone(x), x)):
+    for path in sorted(lists(source), key=lambda x: (alone(x), x)):
         where = into(os.path.relpath(path, source))
         print(urllib.parse.unquote(os.path.basename(path)[:-5]) + " (deleted there)" * (where == apart), flush=True)
         try:
