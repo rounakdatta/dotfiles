@@ -230,7 +230,10 @@ write(home, "zero.md", "one\0\ntwo\n"), settled()
 write(away, "zero.md", "there\n", "a"), away.take()
 write(home, "zero.md", "here\n", "a")
 settled()
-check("lines beside a zero byte", {"one", "two", "there", "here"} <= set((read(home, "zero.md") or "").replace("\0", "").split()) and read(away, "zero.md") == read(home, "zero.md"), read(home, "zero.md"))
+check("lines beside a zero byte", {"one", "two", "there", "here"} <= set((read(home, "zero.md") or "").split()) and read(away, "zero.md") == read(home, "zero.md"), read(home, "zero.md"))
+write(home, "zero.md", b"last\n" + b"\0" * 40, "ab"), settled()
+with open(f"{home.live}/zero.md", "rb") as f:
+    check("and it goes, as grep would take the note for no text", f.read().endswith(b"last\n"), read(home, "zero.md"))
 check("a merge that fails keeps both", set(notes.union("a\n", "a\nb\0\n", "a\nc\n").replace("\0", "").split()) == {"a", "b", "c"})
 
 # Somebody writes in a note at the very moment when a merged one takes its place.
@@ -369,10 +372,15 @@ def empty(*files):
         os.chmod(x, 0o644), open(x, "w").close()
 
 
-for side in (home, away):  # (or git may pack what we are about to break)
-    git(side, "config", "gc.auto", "0")
-    while os.path.exists(f"{side.copy}/gc.pid"):
-        time.sleep(.1)
+def no_tidying():
+    """Or git may pack what we are about to break, or to count."""
+    for side in (home, away):
+        git(side, "config", "gc.auto", "0")
+        while os.path.exists(f"{side.copy}/gc.pid"):
+            time.sleep(.1)
+
+
+no_tidying()
 for what, breaks in {"the newest commit's number is gone": lambda s: empty(f"{s.copy}/refs/heads/main"), "the newest object is empty": lambda s: empty(newest_file(s)),
                      "all the older ones are": lambda s: empty(*old_ones(s)), "a commit is gone again": back_by_one, "all of it is gone": lambda s: shutil.rmtree(s.copy),
                      "its folder is empty": lambda s: (shutil.rmtree(s.copy), os.makedirs(s.copy))}.items():
@@ -442,6 +450,36 @@ os.fsync, os.replace, notes.git = usual
 order = lambda what, *names: sorted(names, key=what.index) == list(names) if {*names} <= {*what} else False
 check("a note is on the disk before the commit that has it", order(here, "durable.md is there", "live is there", "update-ref", "saw durable.md"), here)
 check("and one that comes in, before we count on it", order(steps, "update-ref", ".durable.md.new is there", "live is there", "saw durable.md"), steps)
+settled()
+
+# So is all that git writes, by itself or by us. (It counts how often it does that.)
+no_tidying()
+wrote, waiting, late, usual, notes.ENV["GIT_TRACE2_EVENT"] = set(), set(), set(), (os.fsync, notes.git), f"{T}/said"
+os.mkdir(f"{T}/said")
+
+
+def counted(folder, *args, **more):
+    before = {*glob.glob(f"{T}/*/kept/copy/objects/*/*")}
+    done = usual[1](folder, *args, **more)
+    new, forced = {*glob.glob(f"{T}/*/kept/copy/objects/*/*")} - before, 0
+    for x in glob.glob(f"{T}/said/*"):
+        with open(x) as f:
+            forced += sum(map(int, re.findall(r'"hardware-flush","count":(\d+)', f.read())))
+        os.remove(x)
+    if new:
+        wrote.add(args[0])
+    waiting.update(new if forced < len(new) else ())
+    late.update(waiting if args[0] in ("update-ref", "fetch", "push") else ())
+    return done
+
+
+os.fsync = lambda fd: (waiting.discard(os.readlink(f"/proc/self/fd/{fd}")), usual[0](fd))[1]
+notes.git = counted
+for i in range(3):
+    write(home, "durable.md", f"x\nhere {i}\n"), write(away, "durable.md", f"x\nthere {i}\n"), sync()
+os.fsync, notes.git = usual
+del notes.ENV["GIT_TRACE2_EVENT"]
+check("what git writes is on the disk before anything counts on it", wrote >= {"hash-object", "mktree", "commit-tree", "merge-tree", "fetch", "push"} and not late, wrote, late)
 settled()
 
 # What can't be merged is said, and tried again.

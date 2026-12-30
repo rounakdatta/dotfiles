@@ -107,14 +107,24 @@ def beside(path):
     return new
 
 
+def force(path):
+    """What is in it is on the disk, too, and not only on its way there."""
+    with contextlib.suppress(FileNotFoundError):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def put(path, content, sure=False):
-    """A new file beside it with this. `sure`: it is on the disk, too, and not only on its way there."""
+    """A new file beside it with this. `sure`: it is on the disk, too."""
     new = beside(path)
     try:
         with open(new, "x", newline="", **BYTES) as f:
             f.write(content)
-            if sure:
-                f.flush(), os.fsync(f.fileno())
+        if sure:
+            force(new)
     except OSError:
         with contextlib.suppress(OSError):
             os.remove(new)
@@ -339,6 +349,9 @@ class Notes:
             return
         if f in self.blobs and f not in self.theirs:
             raise ValueError("over 1 MB on the other side, so it is no note")
+        if live and looks[0] and looks[0][1] > len(live.encode(**BYTES)):  # there are zero bytes in it, as a hard reset leaves them where a line was just coming
+            self.give(f, here, live, live)
+            return
         theirs, seen = self.theirs.get(f), self.seen.get(f)
         if live == "":  # its writer's disk was full, or it was killed: what was in it comes back
             if theirs is seen is None:
@@ -451,12 +464,7 @@ class Notes:
         """What we saw in the live folder is on its disk before we write down that we saw it. (Else a hard reset could take a line
         out of a note but not out of the copy, and that would look as if somebody had deleted it.)"""
         for path in (*(f"{self.live}/{f}" for f in self.seen.new if f in self.seen), self.live):
-            with contextlib.suppress(FileNotFoundError):
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
+            force(path)
 
     def save(self):
         """What is new goes into a commit, and only then counts as seen. (If it can't, it is still in the live notes, and comes next time.)"""
@@ -471,6 +479,7 @@ class Notes:
             self.blobs.update(zip(new, self.git("hash-object", "-w", "--no-filters", "--stdin-paths", given="".join(f"new/{i}\n" for i in range(len(new)))).split(), strict=True))
             shutil.rmtree(folder, ignore_errors=True)
             tree = self.git("mktree", "-z", given="".join(f"100644 blob {blob}\t{f}\0" for f, blob in self.blobs.items()))
+            force(f"{self.copy}/objects/{tree[:2]}/{tree[2:]}")  # (of all these gits it is the one that doesn't look at core.fsync)
             if not self.newest or tree != self.git("rev-parse", f"{self.newest}^{{tree}}"):
                 self.move(tree, self.newest)
             self.changed = False
