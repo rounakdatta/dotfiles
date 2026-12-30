@@ -218,6 +218,17 @@ in
     # agentfest-tidy CronJob (homelab.setup, kubernetes/apps/agentfest/tidy).
     # Claude Code loads every file in ~/.claude/rules into every session.
     file.".claude/rules/scratch.md".source = ./scratch-rule.md;
+
+    # Only work canvases travel. The two servers share a private Unix socket
+    # over the existing SSH connection, set up by LEND_SERVICES.
+    file.".paseo/plugin-data/ink/peer.json".text = builtins.toJSON ({
+      root = config.programs.paseo.projects.work;
+    } // (if config.programs.borrow.enable then {
+      name = "Home";
+      connect = "${config.home.homeDirectory}/.cache/lend/ink.sock";
+    } else {
+      name = "Work";
+    }));
   };
 
   # The GPG key is passphrase-protected, and on a headless box that is the
@@ -455,14 +466,14 @@ in
         # draws the system it builds on it, with a chip under each part for
         # the PR that built it. Needs Paseo 0.21.5 or later. Its server calls
         # Ink's API (the board, its access settings and the questions pinned on
-        # it; each board's token stays in ~/.paseo/plugin-data/ink) and runs
-        # `gh api graphql` for PR states; nothing else leaves the host. Pinned
+        # it). A move transfers the board credential only to the paired server.
+        # The plugin also runs `gh api graphql` for PR states. Pinned
         # to a release commit.
         ink.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "paseo-ink";
-          rev = "25b83d22bb0111bed32bfe45b7f6e7fc672cc34c"; # v0.1.3: a new tab gets the whole width (paseo-ink#3)
-          hash = "sha256-EefcjKbj6nagc2HeqpQVNp88jGoWDXnNs5JcG4hRW6g=";
+          rev = "12dd45a845932e866bfbb4f8b00ed4c94da42344"; # v0.2.0: continue a private canvas in another chat (paseo-ink#4)
+          hash = "sha256-WnVfkG9WeX1VvZn+U9QFij5K/HuEOr2BScUaPuQgIz0=";
         };
       };
     };
