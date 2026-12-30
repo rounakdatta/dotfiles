@@ -38,17 +38,23 @@
     # There is no keyring here to look after.
     festie-doctor.enable = lib.mkForce false;
 
-    paseo = {
-      projects = lib.mkForce { work = "/home/rounak/work"; };
-      # Reminders come from home, once.
-      plugins.hopkins.enable = lib.mkForce false;
-      # Between home's runs: both sign in through the same browser.
-      schedules.lyric-mic-doctor-refresh.cron = lib.mkForce "30 1,9,17 * * *";
-    };
+    paseo.projects = lib.mkForce { work = "/home/rounak/work"; };
   };
 
   # These bring a computer of mine its GPG key and the history of every shell. Neither comes here.
-  home.activation = lib.genAttrs [ "importGpgKey" "trustOwnGpgKey" "restoreAtuin" ] (_: lib.mkForce (lib.hm.dag.entryAnywhere ""));
+  home.activation = lib.genAttrs [ "importGpgKey" "trustOwnGpgKey" "restoreAtuin" ] (_: lib.mkForce (lib.hm.dag.entryAnywhere "")) // {
+    # One hopkins for both computers, and home's is it. The one here keeps nothing: it passes on what
+    # the chats here ask, and home's listens to it ("More than one computer" in its settings). It has
+    # to know that from its first start, or it begins a list of its own.
+    hopkinsOfHome = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      settings="$HOME/.paseo/plugin-settings/hopkins/hopkins.json"
+      if [ ! -e "$settings" ]; then
+        run mkdir -p "$(dirname "$settings")"
+        run cp ${builtins.toFile "hopkins.json" (builtins.toJSON { version = 1; values.useAnother = true; })} "$settings"
+        run chmod 600 "$settings"
+      fi
+    '';
+  };
 
   home.file.".claude/rules/this-computer.md".source = ./rule.md;
   home.file.".codex/AGENTS.md".text = builtins.readFile ./rule.md;

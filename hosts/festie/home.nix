@@ -218,6 +218,10 @@ in
     # agentfest-tidy CronJob (homelab.setup, kubernetes/apps/agentfest/tidy).
     # Claude Code loads every file in ~/.claude/rules into every session.
     file.".claude/rules/scratch.md".source = ./scratch-rule.md;
+    # One place for whatever happens at a time: hopkins (programs.paseo.plugins).
+    # On puffin too, which has this file as well. Codex reads only its AGENTS.md.
+    file.".claude/rules/schedules.md".source = ./schedules-rule.md;
+    file.".codex/AGENTS.md".text = builtins.readFile ./schedules-rule.md;
 
     # Only work canvases travel. The two servers share a private Unix socket
     # over the existing SSH connection, set up by LEND_SERVICES.
@@ -389,36 +393,10 @@ in
         work = "${config.home.homeDirectory}/work";
       };
 
-      # Codeman's one cron job, carried over. It ran every 600 minutes; cron
-      # cannot say that evenly, so it is every 8 hours instead, keeping the
-      # 01:00 run the prompt mentions. Each run only refreshes what has expired,
-      # so an extra run costs nothing. It starts in ~/work, where the skill is
-      # installed (agent-smith roots = ~/work), not in byoc.
-      schedules.lyric-mic-doctor-refresh = {
-        cron = "0 1,9,17 * * *";
-        timezone = "Asia/Kolkata";
-        cwd = "${config.home.homeDirectory}/work";
-        provider = "claude/claude-opus-5-6";
-        mode = "bypassPermissions";
-        thinking = "max";
-        prompt = builtins.concatStringsSep " " [
-          "Use the lyric-automate-mic-doctor-refresh skill."
-          "Run scripts/cloud-auth-status.sh first and refresh ONLY what it reports expired."
-          "Leave healthy providers alone."
-          "Do AWS before GCP: AWS needs no 2FA while the profile's Google session is live,"
-          "so it is the part that can finish unattended."
-          "Some runs fire while I am asleep (01:00)."
-          "If a step needs me — a 2FA code, a captcha, or a locked GPG keyring"
-          "(ask me to run festie-unlock in a Paseo terminal) — ask once, plainly,"
-          "naming which app the code is from."
-          "If I do not reply, do not wait or retry in a loop: finish whatever else you can,"
-          "then exit and say what was left."
-          "At 2FA prefer \"Try another way\" -> Google Authenticator over the phone-tap prompt;"
-          "the tap number rotates and I may reply late."
-          "Never set MIC_AUTH_HEADLESS."
-          "Finish with the status check, report before/after."
-        ];
-      };
+      # Nothing is declared in `schedules`: whatever happens at a time is hopkins's
+      # (below), which keeps it in one place for every computer, waits out limits and
+      # says how it went. The cloud sign-in refresh that was here is two recurring
+      # tasks there now, one per computer.
 
       # Third-party code here runs unsandboxed as this user, so it is pinned to
       # a version whose server code was read.
@@ -448,9 +426,11 @@ in
         # Ours (rounakdatta/hopkins, MIT): reminders said to any agent come back
         # at the right moment in one "hopkins" conversation, plus daily notes,
         # open loops noticed in conversations, tasks done at a time ("at 8pm, do
-        # my web check-in") that retry wisely, check-ins (Yes / Not today, or a
-        # mood slider), repeats that stop once a check holds, and bills that
-        # stay until they are paid. Needs Paseo 0.16.1 or later. Its server runs
+        # my web check-in") that retry wisely and run on any computer connected
+        # to this Paseo, check-ins (Yes / Not today, or a mood slider), repeats
+        # that stop once a check holds, and bills that stay until they are paid.
+        # This one keeps everything; the one on puffin passes on what its chats
+        # ask (hosts/puffin). Needs Paseo 0.16.1 or later. Its server runs
         # a localhost MCP server for the agents, calls the model endpoint kept
         # with its key in ~/.paseo/plugin-data/hopkins/llm-key, and asks the
         # bills feed set in its settings; nothing else leaves the host.
@@ -458,8 +438,8 @@ in
         hopkins.src = pkgs.fetchFromGitHub {
           owner = "rounakdatta";
           repo = "hopkins";
-          rev = "beb90bedfaf6e98304bbb247415d762c1986cbb1"; # v0.6.2: bills on your own days, in your feed's own words (hopkins#13)
-          hash = "sha256-YDZW1n1w6IvYTsULJjMWfuIA8KBbXJQJyGR+GGF5cPE=";
+          rev = "12037f47d4e7c49988113045cb8f9c8d0c0583fe"; # v0.7.0: tasks run on any connected computer, and the chats there use this one hopkins (hopkins#14)
+          hash = "sha256-f44vo1YOz6YAgfLOeTOBJ8tcWSvd7Du/HB6/2/2x1cY=";
         };
         # Ours (rounakdatta/paseo-ink, MIT): an Ink (get.ink) whiteboard beside
         # a chat, turned on per chat with the Canvas pill. The chat's agent

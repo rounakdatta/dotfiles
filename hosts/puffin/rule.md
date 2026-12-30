@@ -11,7 +11,8 @@ This is Rounak's work computer: a machine of its own, for work only. Another one
 - **A sign-in that ends on `http://127.0.0.1:…`** is waiting for a program here, and the browser is at home. Take that address from the tab and `curl` it here.
 - **Private sites** (`https://….taptappers.club`) answer as always. Of the addresses in home's cluster (`….svc.cluster.local`) only Vikunja's does: for the LLM gateway use `https://aiapi.taptappers.club`. Rounak's money (Firefly, Fold) and mail archive stay at home; those chats belong there.
 - **Notes** (`~/.claude/projects/*/memory`): those on work are the same on both within a minute, so write them as always. The personal ones come here too, but what you write in them doesn't go back.
+- **Reminders and tasks:** hopkins's tools work here as at home. What you set goes on Rounak's one list there; you see what was set here and what runs here.
 
-"Home is not connected" passes by itself, usually within a minute, and work that needs none of this goes on. "Home's passwords are locked" doesn't: Rounak runs `festie-unlock` at home. Reminders are set there too.
+"Home is not connected" passes by itself, usually within a minute, and work that needs none of this goes on. "Home's passwords are locked" doesn't: Rounak runs `festie-unlock` at home.
 
 This machine can go from one day to the next, and the one after it gets everything back by itself: what this one is signed in to, Paseo with its chats, the notes, and the work. For that, once an hour home takes a copy of what is in `~/work` and `~/.cache/claude-ptc`: commits that no remote has, with the worktrees of those repositories wherever they are, changed files, and files in no repository. It also takes the chats that were started in `~/work`, and Codex's. It leaves out what git ignores, files over 50 MB, and everything in other folders. So work in `~/work`, and push your branches. Don't put anything private on this machine.
