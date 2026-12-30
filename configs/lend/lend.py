@@ -6,6 +6,7 @@
   lend ssh [CMD…]   a shell or one command over there
   lend open         opens its disk, which is locked after every start; `run` does it by itself when it may. If somebody
                     did something to that machine it says what, and `lend open --it-was-me NUMBER` accepts it (disk.py)
+  lend now          brings what changed there at once, instead of within the hour, and waits for it (before that machine goes)
   lend spare        what is kept here of the work that exists only there; `lend spare restore DIR` brings it back (spare.py)
   lend personal 8h  lends the browser of that name for so long (30m, 8h, 2d), or takes it back (off)
   lend chrome …     Chrome; with the profile of a browser below it starts so that it may be lent (`lent-chrome`)
@@ -18,15 +19,19 @@ For as long as it stands, the other one has (borrow.py is its side):
     is lent only after `lend <its name> 8h`; then every site whose password never leaves here is closed too.
   - the private sites, whose address is that of LEND_DOOR, and the services in LEND_SERVICES.
 Nothing there can open anything here by itself: hanging up ends all of it. And nothing comes back from
-there but what was asked for, a copy of the work, and the notes on work: the others go there and never
-return, because the chats here do what their notes say.
+there but what was asked for, a copy of the work, the notes on work (the others go there and never
+return, because the chats here do what their notes say), and what the next machine there will need: what
+this one is signed in to, and Paseo's chats (moving.py). A machine that is new gets all of that by itself.
+
+Where the other one is, LEND_TO says, or `door: user@address:port` in the entry of its disk, which counts
+more. So a new machine is one changed entry, and nothing here starts again for it.
 
 Without LEND_TO there is nobody to lend to; `lend run` then only keeps the copies of the notes, which
 the nightly backup takes along.
 """
 import collections, contextlib, fcntl, fnmatch, glob, http.server, io, json, os, re, shlex, shutil, signal, socket, socketserver, subprocess, sys, tempfile, threading, time
 
-import browser, disk, far, gate, notes, spare
+import browser, disk, far, gate, moving, notes, spare
 
 HOME = os.path.expanduser("~")
 CONFIG = {"neverEntry": "lend/never", "disk": "", "anHour": 30, "every": 15, "browsers": {}, "closed": [], "bothWays": ["-work"]}
@@ -380,8 +385,20 @@ def listen(path, handler):
 
 # -- the connection --------------------------------------------------------------------------------
 
+def where():
+    """user@address:port of the other computer. While the passwords are locked, it is where it was last."""
+    path, said = f"{notes.KEPT}/door.json", ""
+    if CONFIG["disk"]:
+        with contextlib.suppress(disk.Closed, OSError, subprocess.SubprocessError):
+            said = the_disk().facts()[1].get("door", "") or "-"
+            if said != read(path, ""):
+                write(path, said)
+    said = said or read(path, "")
+    return said if re.fullmatch(r"[\w.-]+@[\w.-]+:\d+", said) else TO
+
+
 def ssh_options():
-    user_at, port = TO.rsplit(":", 1)
+    user_at, port = where().rsplit(":", 1)
     address = user_at.split("@")[-1]
     known = f"{RUN}/known_hosts"
     with open(f"{known}.{os.getpid()}", "w") as f:
@@ -420,6 +437,8 @@ class Connection:
     def __init__(self):
         self.options, self.to = ssh_options()
         self.p, self.missing, self.trouble = None, [], ""
+        self.began, self.known = 0, None  # when it came up; the connection over which we saw that its machine is not a new one, or no longer
+        self.new = False  # its machine was one, and its work has not been asked about since
 
     def up(self):
         return bool(self.p) and self.p.poll() is None
@@ -430,6 +449,7 @@ class Connection:
     def open(self):
         """Dials. Is the other side there?"""
         self.says("-O", "exit")
+        self.options, self.to = ssh_options()
         with contextlib.suppress(FileNotFoundError):  # (one that was killed left it, and no later one would get past it)
             os.remove(f"{RUN}/connection")
         self.missing = forwards()
@@ -440,6 +460,7 @@ class Connection:
         end = time.time() + 20
         while self.up() and time.time() < end:
             if self.says("-O", "check").returncode == 0:
+                self.began = time.time()
                 return True
             time.sleep(.25)
         self.p.kill()
@@ -598,13 +619,53 @@ class How(http.server.BaseHTTPRequestHandler):
     log_message = lambda *_: None
 
 
+def at_once(what):
+    """Did `lend now` ask for it?"""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(f"{RUN}/now-{what}")
+        return True
+    return False
+
+
+def now():
+    """All that changed there comes here now. What could not come, or None."""
+    start = time.time()
+    if not runs() or not read(STATUS, {}).get("up"):
+        return "not connected"
+    for what in ("moving", "spare"):
+        open(f"{RUN}/now-{what}", "w").close()
+    while time.time() - start < 3600:
+        time.sleep(1)
+        s = read(STATUS, {})
+        if not s.get("up"):
+            return "it hung up"
+        if s.get("unmoved") and time.time() - start > 60:
+            return s["unmoved"]
+        if min(s.get("moving", 0), s.get("spared", 0)) > start:
+            return "\n  ".join(x for x in s.get("spare", []) if "NOT" in x) or None
+    return "not in an hour"
+
+
 def keep_spare(connection):
     """Once an hour a copy of the work that exists only there. If it fails, again after ten minutes or over the next connection."""
     copy, failed, last = spare.Spare(connection.receive), (None, 0), 0  # (in mind as well: this disk may be too full to write it down)
+    owed = None, 0
     while True:
         time.sleep(min(5, CONFIG["every"]))
         p = connection.p
-        if not connection.up() or time.time() - max(last, read(STATUS, {}).get("spared", 0)) < 3600 or failed[0] is p and time.time() - failed[1] < 600:
+        if not connection.up() or connection.known is not p:
+            continue
+        if connection.new:
+            connection.new, last = False, 0
+        if at_once("spare"):
+            last, failed = 0, (None, 0)
+            write_status(spared=0)
+        if time.time() - owed[1] > 60 or owed[0] is not p:  # (a new machine gets the work of the one before it)
+            owed = p, time.time()
+            if (said := tend(copy.give_back)) is not None:
+                log(said)
+                write_status(back=said)
+        if time.time() - max(last, read(STATUS, {}).get("spared", 0)) < 3600 or failed[0] is p and time.time() - failed[1] < 600:
             continue
         try:
             files, last = copy.fetch(), time.time()
@@ -614,6 +675,31 @@ def keep_spare(connection):
         except Exception as e:  # (what it says is theirs, so it can be anything)
             write_status(spare=[f"{type(e).__name__}: {e}"])
             failed = p, time.time()
+
+
+def keep_moving(connection):
+    """Every five minutes what the next machine there needs. And this one, if it is new, gets what the last one had."""
+    what, last = moving.Moving(connection.receive), 0
+    while True:
+        time.sleep(min(5, CONFIG["every"]))
+        p = connection.p
+        if not connection.up() or connection.known is p and time.time() - last < 300 and not at_once("moving"):
+            continue
+        try:
+            if connection.known is not p and what.arrive():
+                log("a new machine there: it is signed in like the one before it, and starts anew")
+                connection.new = True
+                write_status(spared=0, back="")
+                time.sleep(min(10, CONFIG["every"]))  # (it hangs up)
+                continue
+            connection.known = p
+            last = time.time()
+            what.keep()
+            write_status(moving=time.time(), unmoved="")
+        except Exception as e:
+            write_status(unmoved=f"{type(e).__name__}: {e}")
+            if time.time() - connection.began > 120:  # (the copy of the work does not wait for ever)
+                connection.known = p
 
 
 def tend(what):
@@ -667,14 +753,15 @@ def run():
         threading.Thread(target=http.server.ThreadingHTTPServer(("", int(port)), How).serve_forever, daemon=True).start()
     for which in CONFIG["browsers"]:
         serve_browser(which, f"{RUN}/browser-{which}.sock", connection)
-    threading.Thread(target=keep_spare, args=(connection,), daemon=True).start()
+    for keeper in (keep_moving, keep_spare):
+        threading.Thread(target=keeper, args=(connection,), daemon=True).start()
     while True:
         there, since = None, 0
         try:
             if connection.open():
                 since, untold = time.time(), True
                 log("connected")
-                write_status(up=True, since=since, disk="open")
+                write_status(up=True, since=since, disk="open", **({} if read(STATUS, {}).get("at") == connection.to else {"at": connection.to, "back": ""}))
                 while connection.up():
                     connection.lends()
                     untold = untold and tend(connection.tell)
@@ -734,7 +821,7 @@ def status():
     ago = lambda t: "never" if not t else f"{int(time.time() - t)} s ago" if time.time() - t < 120 else f"{int((time.time() - t) / 60)} min ago"
     if not runs():
         say("NOT running, so nothing is lent and no note goes over. (`lend run`; in the agentfest image it starts again by itself.) What was last:")
-    say("up" if s.get("up") else "NOT up", f"since {ago(s['since'])}" if s.get("up") and s.get("since") else "", s.get("trouble") or "")
+    say("up" if s.get("up") else "NOT up", f"since {ago(s['since'])}, to {s.get('at')}" if s.get("up") and s.get("since") else "", s.get("trouble") or "")
     if not spare.room():
         say("THIS disk is nearly full, so nothing comes over from there")
     if its_disk:
@@ -742,6 +829,9 @@ def status():
     say("browsers lent:", *map(how_it_is_lent, sorted(CONFIG["browsers"])), sep="\n  ")
     say("notes the same on both sides:", ago(s.get("same")), *(f"\n  NOT {x}" for x in s.get("wrong", [])[:20]))
     say("a copy of the work there:", ago(s.get("spared")), *(f"\n  {x}" for x in s.get("spare", [])))
+    say("what the next machine there will need, sign-ins and chats:", ago(s.get("moving")), f"\n  NOT now: {s['unmoved']}" if s.get("unmoved") else "")
+    if s.get("back"):
+        say(s["back"])
     with contextlib.suppress(FileNotFoundError), open(LOG) as f:
         today = [x for x in f if x.startswith(time.strftime("%F"))]
         say("passwords asked for today:", len(today), *(f"\n  {x.strip()}" for x in today[-5:]))
@@ -764,6 +854,9 @@ if __name__ == "__main__":
         os.makedirs(RUN, mode=0o700, exist_ok=True)
         its_disk = the_disk() or sys.exit("this computer has no key of another one's disk")
         print(plain(tend(lambda: its_disk.open(*map(int, more[1:]))) + its_disk.others()))
+    elif what == "now" and not more:
+        said = now()
+        sys.exit(plain(f"NOT all of it: {said}") if said else print("all that changed there is here"))
     elif what == "spare" and not more:
         spare.show()
     elif what == "spare" and more[0] == "restore" and len(more) in (2, 3):

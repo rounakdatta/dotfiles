@@ -1,5 +1,5 @@
 """python3 test_spare.py: work on another computer, which is then gone. What only it had must come back from here."""
-import contextlib, glob, io, json, os, re, shutil, subprocess, sys, tempfile, time, types, urllib.parse
+import contextlib, glob, importlib.util, io, json, os, re, shutil, signal, subprocess, sys, tempfile, time, types, urllib.parse
 
 T = tempfile.mkdtemp()
 THERE, HOME, HUB = f"{T}/there/home/rounak", f"{T}/home", f"{T}/hub"
@@ -401,6 +401,61 @@ except SystemExit as e:
     said = str(e)
 check("never over what is there", "has something in it" in said, said)
 check("loose files are back", open(f"{again}/work/plans/a/b.md").read() == "loose too\n" and open(f"{again}/work/notes.txt").read() == "loose")
+
+# -- a new machine is in its place: there it all comes back by itself, where it was ---------------------
+NEW, THEN, SPARE = f"{T}/new/home/rounak", f"{T}/home-then", f"{sys.executable} -B {os.path.abspath('spare.py')}"
+sh(f"cp -a {HOME} {THEN} && mkdir -p {NEW}/work/plans/a {NEW}/{W}", T)
+os.environ["HOME"] = THEN  # (this home once more, so that what follows finds its own as it was)
+spec = importlib.util.spec_from_file_location("then", "spare.py")
+spec.loader.exec_module(then := importlib.util.module_from_spec(spec))
+os.environ["HOME"], started = HOME, []
+
+
+def at_new(command, f, most, timeout=60, given=b""):
+    if "lend-spare again" in command:
+        return started.append(1) or 0  # (it goes on there by itself; here `go_on` below)
+    command = command.replace("nice -n 19 lend-spare", SPARE)
+    done = subprocess.run(command, shell=True, cwd=NEW, env=os.environ | {"HOME": NEW}, capture_output=True, **({"input": given} if isinstance(given, bytes) else {"stdin": given}))
+    if done.returncode:
+        raise ValueError(done.stderr.decode())
+    f.write(done.stdout[:most])
+    return len(done.stdout[:most])
+
+
+def go_on(kill_at=None):
+    p = subprocess.Popen([*SPARE.split(), "again"], cwd=NEW, env=os.environ | {"HOME": NEW}, start_new_session=True, stderr=subprocess.PIPE)
+    while kill_at and p.poll() is None:
+        with contextlib.suppress(OSError, ValueError), open(f"{NEW}/{spare.LAST}/state.json") as f:
+            if json.load(f).get(kill_at) == "doing":
+                os.killpg(p.pid, signal.SIGKILL)
+    return p.communicate()[1].decode()
+
+
+write("work/plans/a/b.md", "written there since", NEW)
+sh("git init -q report-2 && git init -q lonely && echo mine > lonely/mine", f"{NEW}/work")
+new_one = then.Spare(at_new)
+check("a machine that isn't new is owed nothing", new_one.give_back() is None)
+new_one.fetch()
+check("a new one is owed the work of the last", os.path.exists(f"{THEN}/{K}/owed") and not new_one.trouble, *new_one.trouble)
+said = new_one.give_back()
+check("it gets the copy, and begins", "waiting" in said and started == [1], said)
+check("the chats, where they were", open(f"{NEW}/{W}/moved.jsonl").read() == "x" * 9000 + "\nand on\n" and os.path.exists(f"{NEW}/{W}-byoc/s2/subagents/agent-1.jsonl") and os.path.exists(f"{NEW}/{C}") and not os.path.exists(f"{NEW}/{P}"))
+go_on(kill_at="work%2Fapp")
+check("it is ended in the middle: it says how far it is, and begins again", "coming back" in (said := new_one.give_back()) and len(started) == 2 and os.path.exists(f"{THEN}/{K}/owed"), said)
+wrong = go_on()
+said = new_one.give_back()
+check("all of it is there again but the remotes that are dead", said.startswith("its work is there again") and said.count("NOT whole") == 1 and "work/merged" in said and not wrong and new_one.give_back() is None, said, wrong)
+for x in sorted({*before, *(f"work/{x}" for x in (*new, "second", "a-clone-of-half", "first", "fix", "znew", "outer"))} - {"work/names/a--b", "work/lonely"}):
+    check(f"there as it was: {x}", (a := looks(f"{NEW}/{x}")) == (b := looks(f"{again}/{x}")), b, "---", a)
+check("nothing that was deleted there", not os.path.exists(f"{NEW}/work/names/a--b") and not os.path.exists(f"{NEW}/deleted-there"))
+check("nothing over what is there already", open(f"{NEW}/work/plans/a/b.md").read() == "written there since" and os.listdir(f"{NEW}/work/lonely") != [] and open(f"{NEW}/work/lonely/mine").read() == "mine\n" and not os.path.exists(f"{NEW}/work/lonely/l"))
+check("a loose file that can be run", os.access(f"{NEW}/.cache/claude-ptc/run.sh", os.X_OK) and open(f"{NEW}/work/notes.txt").read() == "loose" and not glob.glob(f"{NEW}/**/*.part", recursive=True))
+new_one.fetch()
+check("and what only it has now is copied again", not new_one.trouble and {"work%2Fapp.bundle", "work%2Fsecond.bundle"} <= {*os.listdir(f"{THEN}/{K}/{spare.MADE}")}, *new_one.trouble)
+for i in range(3):  # (one new machine after another: a copy that went over whole makes room)
+    write(".local/share/lend/machine", str(i) * 32, NEW)
+    new_one.fetch(), write(f"{K}.{1 + i % 2}/given", "x", THEN), os.path.exists(f"{THEN}/{K}/owed") and os.remove(f"{THEN}/{K}/owed")
+check("there is always room for the next one", not new_one.trouble and open(f"{THEN}/{K}/machine").read() == "2" * 32, *new_one.trouble)
 
 # -- what a dishonest other side could say ----------------------------------------------------------
 os.makedirs(f"{HOME}/.ssh")

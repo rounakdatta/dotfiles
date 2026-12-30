@@ -52,7 +52,7 @@ export HOME={THERE} PATH={T}/bin:$PATH LEND_KEPT={THERE}/.local/share/lend
 cd && exec bash -c "$SSH_ORIGINAL_COMMAND"
 ''', 0o755)
 for tool, program in (("lend-notes", "notes.py"), ("lend-spare", "spare.py")):
-    write(f"{T}/bin/{tool}", f"#!/usr/bin/env bash\nexec python3 -B {HERE}/{program}\n", 0o755)
+    write(f"{T}/bin/{tool}", f"#!/usr/bin/env bash\nexec python3 -B {HERE}/{program} \"$@\"\n", 0o755)
 write(f"{T}/sshd_config", f'''Port {DOOR}
 ListenAddress 127.0.0.1
 HostKey {T}/host
@@ -268,6 +268,39 @@ soon(lambda: text(f"{T}/runs")), time.sleep(8)
 check("a status that can't be written: one copy an hour all the same", text(f"{T}/runs") == "x\n" and status()["spared"] == 1, text(f"{T}/runs"), status(), log())
 end(p), os.remove(f"{KEPT}/status.json.new")
 check("nothing went wrong unseen", "Traceback" not in text(f"{T}/log"), log())
+
+# -- another machine in the place of that one --------------------------------------------------------------
+write(f"{T}/bin/lend-spare", f"#!/usr/bin/env bash\nexec python3 -B {HERE}/spare.py \"$@\"\n", 0o755)
+write(f"{THERE}/.codex/auth.json", "signed in\n"), write(f"{THERE}/.paseo/server-id", "srv_1"), write(f"{THERE}/.paseo/agents/x/1.json", "a chat"), write(f"{THERE}/.ssh/id", "its own")
+p = run()
+check("what it is signed in to is kept here", soon(lambda: text(f"{KEPT}/moving/.codex/auth.json") == "signed in\n" and status()["moving"]), status(), log())
+check("and it is given nothing", status().get("back", "") == "" and not os.path.exists(f"{KEPT}/from-there/owed"), status())
+write(f"{THERE}/work/last.txt", "the last\n"), write(f"{THERE}/.codex/auth.json", "signed in again\n")
+said = lend_("now")
+check("`lend now` brings what changed, and waits for it", said.returncode == 0 and "is here" in said.stdout and text(f"{KEPT}/from-there/work/last.txt") == "the last\n" and text(f"{KEPT}/moving/.codex/auth.json") == "signed in again\n", said, status(), log())
+os.killpg(door.pid, signal.SIGKILL), door.wait(), os.rename(THERE, f"{T}/gone"), os.makedirs(f"{THERE}/.cache/lend")
+soon(lambda: status()["up"] is False)
+said = lend_("now")
+check("and says when it can't", said.returncode == 1 and "NOT all of it" in said.stderr, said)
+door = sshd()
+check("a new one there is signed in like the last one", soon(lambda: text(f"{THERE}/.codex/auth.json") == "signed in again\n" and text(f"{THERE}/.paseo/agents/x/1.json") == "a chat"), status(), log())
+check("its work and what was said come back too", soon(lambda: text(f"{THERE}/work/loose.txt") == "loose\n" and text(f"{THERE}/.claude/projects/-home-rounak-work/chat.jsonl") == "{}\n"), status(), log())
+check("and it says when that is done", soon(lambda: "its work is there again: all of it" in status()["back"]) and "its work is there again" in subprocess.run([sys.executable, "-B", f"{HERE}/lend.py", "status"], capture_output=True, text=True).stdout, status(), log())
+check("but not what isn't meant to move", not os.path.exists(f"{THERE}/.ssh"))
+check("notes and passwords go on as before", soon(lambda: password() and text(f"{THERE}/{WORK}/from-home.md") == "home\n"), status(), log())
+first, DOOR = DOOR, port()  # (and one more, at another address: only the entry of its disk says so)
+write(f"{T}/sshd_config", text(f"{T}/sshd_config").replace(f"Port {first}", f"Port {DOOR}"))
+os.killpg(door.pid, signal.SIGKILL), door.wait()
+door = sshd()
+write(f"{T}/store/lend/disk", text(f"{T}/store/lend/disk") + f"door: {getpass.getuser()}@127.0.0.1:{DOOR}\n")
+check("it is found at its new address, and home did not start again", soon(lambda: password() and reaches() and status()["up"]) and p.poll() is None, status(), log())
+os.rename(f"{T}/store/lend/disk", f"{T}/store/locked")
+os.killpg(door.pid, signal.SIGKILL), door.wait(), soon(lambda: status()["up"] is False)
+door = sshd()
+check("and there again while the passwords are locked", soon(lambda: reaches() and status()["up"]), status(), log())
+os.rename(f"{T}/store/locked", f"{T}/store/lend/disk")
+check("it ends in good order", end(p) == 0 and "Traceback" not in text(f"{T}/log"), log())
+os.environ["LEND_TO"] = f"{getpass.getuser()}@127.0.0.1:{DOOR}"
 
 # -- files and commands over it ---------------------------------------------------------------------------
 sys.path.insert(0, HERE)

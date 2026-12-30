@@ -9,7 +9,7 @@ let
   cfg = config.programs.lend;
 
   lend = pkgs.runCommand "lend" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-    install -m 644 -Dt $out/lib/lend ${./.}/{lend,browser,gate,disk,far,notes,spare}.py
+    install -m 644 -Dt $out/lib/lend ${./.}/{lend,browser,gate,disk,far,moving,notes,spare}.py
     makeWrapper ${pkgs.python3}/bin/python3 $out/bin/lend --add-flags "-B $out/lib/lend/lend.py" \
       --prefix PATH : ${lib.makeBinPath [ config.programs.password-store.package pkgs.git pkgs.openssh ]}
     makeWrapper $out/bin/lend $out/bin/lent-chrome --add-flags chrome
