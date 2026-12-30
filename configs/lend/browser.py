@@ -51,6 +51,7 @@ THERE = "Downloads", False, None  # and where that goes on the other side: folde
 AT_ONCE = 25  # tabs of theirs: each takes memory of this computer
 FORGOTTEN = 3 * 3600  # seconds without anybody there doing anything in a tab
 LARGE = 1 << 30  # a file of theirs may have so much
+PATIENT = 3600  # and one that can't go over waits here for so many seconds
 
 
 # -- what the browser must have been started with ---------------------------------------------------
@@ -233,7 +234,8 @@ class Tabs(set):
         with contextlib.suppress(FileNotFoundError, ValueError), open(file or os.devnull) as f:
             self.update(json.load(f))
         self.used = dict.fromkeys(self, time.time())  # tab -> when somebody there last did something in it
-        self.frames = dict.fromkeys(self, True)  # every frame that is or was in one of them
+        self.frames = {tab: tab for tab in self}  # every frame that is or was in one of them -> which one
+        self.openers = {}  # one that another one opened -> that one
         self.making, self.savers = threading.Lock(), {}  # port of a browser -> who sees to its files
 
     def keep(self):
@@ -244,7 +246,7 @@ class Tabs(set):
                 os.replace(f"{self.file}.new", self.file)
 
     def opened(self, target, kind="page"):
-        self.add(target), remember(self.frames, target)
+        self.add(target), remember(self.frames, target, target)
         if kind == "page":
             self.used[target] = time.time()
             self.keep()
@@ -280,13 +282,14 @@ class Tabs(set):
 
 class Files:
     """What their tabs save. A connection of our own hears of every file for as long as the browser runs, since a page can
-    also save one when nobody from the other side is there any more. `send(here, there, free)` brings a file over."""
+    also save one when nobody from the other side is there any more. `send(here, there, free)` brings a file over.
+    Several programs there may save something at once: a file belongs to the one that works in its tab."""
 
     def __init__(self, port, tabs, send, log):
         self.tabs, self.send, self.log = tabs, send, log
         self.lock, self.asking, self.setting = threading.Lock(), threading.Lock(), threading.Lock()
         self.numbers, self.waiting = itertools.count(1), {}  # of our questions; those that somebody waits for
-        self.asked = None  # who wants the next file: the connection, where to, and when it said so
+        self.here, self.asked = set(), {}  # the connections from there; those that wait for their next file -> where to, and since when. The newest is last
         self.began, self.goes = {}, {}  # of each that is on its way: what Chrome said first; who asked for it, and where to
         self.ended, self.pages = {}, {}  # of each: how it ended; the connections and sessions that hear of that on its page
         self.browser, f, _ = dial(port, "/" + json.loads(get(port, "/json/version"))["webSocketDebuggerUrl"].split("/", 3)[3])
@@ -317,14 +320,15 @@ class Files:
     def wants(self, who, where):
         """The next one goes there. (A later one that nobody asked for goes to THERE again.)"""
         with self.lock:
-            self.asked = who, where, time.time()
+            self.asked.pop(who, None)
+            self.asked[who] = where, time.time()
         self.saves()
 
     def leaves(self, who):
         """It hung up, so nobody waits for what it asked for."""
         with self.lock:
-            its, waits = [file for file, (by, _) in self.goes.items() if by is who], self.asked and self.asked[0] is who
-            self.asked = None if waits else self.asked
+            its, waits = [file for file, (by, _) in self.goes.items() if by is who], self.asked.pop(who, None)
+            self.here.discard(who)
         for file in its:
             self.ask("Browser.cancelDownload", guid=file)
         if waits:
@@ -334,13 +338,20 @@ class Files:
         """Who asked for it, and where to. None: it is none of theirs, as far as we know by now. (A frame may be announced after its file.)"""
         with self.lock:
             if new := file not in self.goes and self.began[file]["params"]["frameId"] in self.tabs.frames:
-                by, where, when = self.asked or (None, THERE, 0)
-                self.goes[file] = (by, where) if time.time() - when < 60 else (None, THERE)
-                self.asked = None
+                self.goes[file] = self.meant(self.began[file]["params"]["frameId"])
             goes = self.goes.get(file)
         if new:
             self.tells(goes, self.began[file])
         return goes
+
+    def meant(self, frame):
+        """Whoever works in the tab with this frame, or in the one that opened it: do they wait for a file? (If we don't know who works there: whoever asked last.)"""
+        tab, near = self.tabs.frames[frame], []
+        while tab and not near:
+            near, tab = [x for x in list(self.here) if tab in list(x.sessions.values())], self.tabs.openers.get(tab)
+        by = next((x for x in reversed(self.asked) if x in near or not near), None)
+        where, when = self.asked.pop(by, (None, 0))
+        return (by, where) if time.time() - when < 60 else (None, THERE)
 
     def tells(self, goes, m):
         by, (_, _, session) = goes
@@ -391,7 +402,9 @@ class Files:
             try:
                 if params["state"] != "completed" or os.path.getsize(here) > LARGE:
                     raise ValueError("it was stopped, or is too large" if room() else "home's disk is nearly full")
-                params["filePath"] = self.send(here, f"{folder}/{file if by_number else name}", not by)
+                if os.path.dirname(here) != self.folder.name:
+                    here = shutil.move(here, f"{self.folder.name}/{file}")
+                params["filePath"] = self.over(here, f"{folder}/{file if by_number else name}", by)
                 self.log(f"{name} went to {params['filePath']} there")
             except Exception as e:
                 self.log(f"{name} did not go over: {e}")
@@ -409,6 +422,19 @@ class Files:
             self.began.pop(file, None), self.goes.pop(file, None)
         for who, session in pages:
             who.tell({"method": "Page.downloadProgress", "params": end, "sessionId": session})
+
+    def over(self, here, there, by):
+        """Brings it there. If that does not work, one that nobody waits for stays here and is tried again, for up to an hour. (Whoever asked for one hung up with the connection.)"""
+        wait, until = 5, time.time() + (0 if by or len(os.listdir(self.folder.name)) > 50 else PATIENT)
+        while True:
+            try:
+                return self.send(here, there, not by)
+            except Exception as e:
+                if time.time() + wait > until:
+                    raise
+                self.log(f"a file for {there} waits here for {wait} s: {e}")
+            time.sleep(wait)
+            wait = min(2 * wait, 300)
 
     def end(self, file, who, session):
         """How it ended, for one who hears of it on its page. None: it is not there yet, and they hear of it later."""
@@ -451,6 +477,7 @@ class Borrowed:
     def relay(self, f, path, headers):
         self.files = self.tabs.files(self.port, self.send, self.log)
         self.browser, g, head = dial(self.port, path, headers["sec-websocket-key"])
+        self.files.here.add(self)
         self.client.sendall(head)
         back = threading.Thread(target=self.answers, args=(g,), daemon=True)
         back.start()
@@ -615,6 +642,7 @@ class Borrowed:
         self.shown[target] = self.shows(tab["url"])
         if target not in self.tabs and (tab.get("openerId") in self.tabs or session in self.sessions):
             self.tabs.opened(target, tab["type"])
+            remember(self.tabs.openers, target, tab.get("openerId") or self.sessions.get(session))
         if target in self.tabs:
             self.mine.add(target)
         return target in self.mine and self.shown[target]
@@ -642,7 +670,7 @@ class Borrowed:
             if number == OURS + 1:
                 self.ready.set()
             elif number == OURS + 2:
-                [remember(self.tabs.frames, x.decode()) for x in re.findall(rb'"frame":\{"id":"(\w+)"', data)]
+                [remember(self.tabs.frames, x.decode(), self.sessions.get(session)) for x in re.findall(rb'"frame":\{"id":"(\w+)"', data)]
             return []
         method, _, request = self.waiting.pop(number, (None, None, None))
         if method is None:
@@ -706,7 +734,7 @@ class Borrowed:
             remember(self.paused, (session, params["requestId"]))
             return [m]
         if method in ("Page.frameAttached", "Page.downloadWillBegin"):
-            remember(self.tabs.frames, params["frameId"])
+            remember(self.tabs.frames, params["frameId"], self.sessions[session])
             return [m] if method == "Page.downloadWillBegin" or self.shown.get(self.sessions[session]) else []
         if method == "Page.downloadProgress":  # (it is over once it is there)
             end = self.files.end(params["guid"], self, session) if params["state"] != "inProgress" else params

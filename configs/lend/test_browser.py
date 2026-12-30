@@ -73,12 +73,14 @@ def there(path):
 def send(here, to, free=False):
     """As lend.py does it: what nobody asked for gets a name of its own."""
     time.sleep(SLOW[0])
+    if AWAY[0]:
+        raise ConnectionError("the connection is away")
     if free:
         return shutil.copy(here, browser.free(f"{T}/there", os.path.basename(to)))
     return shutil.copy(here, there(to)) and to
 
 
-SLOW = [0]  # seconds that a file takes to get there
+SLOW, AWAY = [0], [False]  # seconds that a file takes to get there; it can't
 
 
 def lend_out(port):
@@ -573,6 +575,7 @@ if PART == "files":
     class Files(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             page = self.path == "/"
+            time.sleep(2 if self.path == "/late" else 0)
             if self.path == "/endless":
                 self.send_response(200)
                 self.send_header("Content-Disposition", "attachment; filename=report.csv")
@@ -582,7 +585,7 @@ if PART == "files":
                     while True:
                         self.wfile.write(b"on " * 1000), time.sleep(.05)
                 return going.remove(self)
-            body = b"<a id=a href=/a>a</a> <a id=new target=_blank href=/new>b</a> <iframe name=f></iframe> <a id=inside target=f href=/inside>c</a> <a id=large href=/large>d</a> <a id=endless href=/endless>e</a>" if page else self.path.encode() * (1 << 18 if "large" in self.path else 1)
+            body = b"<a id=a href=/a>a</a> <a id=new target=_blank href=/new>b</a> <iframe name=f></iframe> <a id=inside target=f href=/inside>c</a> <a id=large href=/large>d</a> <a id=endless href=/endless>e</a> <a id=late href=/late>f</a>" if page else self.path.encode() * (1 << 18 if "large" in self.path else 1)
             self.send_response(200)
             self.send_header("Content-Type" if page else "Content-Disposition", "text/html" if page else "attachment; filename=report.csv")
             self.send_header("Content-Length", str(len(body)))
@@ -647,14 +650,23 @@ if PART == "files":
     one("Browser.setDownloadBehavior", a, **where)
     click(mine_, m, "a")
     check("a chat here saves something just then: it is here, under its name", until(lambda: here() == {"report.csv": "mine", "report (1).csv": "/a"}, 6) and len(over()) == 5, here(), over())
-    SLOW[0] = 2
+    SLOW[0] = 4
     click(one, a, "a")
     start = time.time()
     quick = [one("Browser.getVersion") and time.time() - start for _ in range(5) if not time.sleep(.2)]
-    waits, said = not [e for e in one.events if e["method"] == "Browser.downloadProgress" and e["params"]["state"] == "completed"], hears(one)
-    check("a file that takes its time: they hear of it once it is there, and the rest goes on", waits and quick[-1] < 1.9 and time.time() - start > 2 and over().get(said["params"]["guid"]) == "/a", waits, quick, said)
+    waits, said = not [e for e in one.events if e["method"] == "Browser.downloadProgress" and e["params"]["state"] == "completed"], hears(one, 20)
+    check("a file that takes its time: they hear of it once it is there, and the rest goes on", waits and quick[-1] < 3.5 and time.time() - start > 4 and over().get(said["params"]["guid"]) == "/a", waits, quick, said)
     check("  from its page too", hears(one, 2, "Page")["params"]["state"] == "completed", one.events[-3:])
     SLOW[0] = 0
+    one("Browser.setDownloadBehavior", a, **where | {"downloadPath": "/of-one"}), click(one, a, "late"), time.sleep(1)
+    two("Browser.setDownloadBehavior", b, **where | {"downloadPath": "/of-two"}), click(two, b, "a")
+    said = [hears(two), hears(one)]
+    check("two of them save something at once: each gets its own", [(os.path.dirname(x["params"]["filePath"]), x["sessionId"], over().get(x["params"]["guid"])) for x in said] == [("/of-two", b, "/a"), ("/of-one", a, "/late")], said, over())
+    before, AWAY[0] = over(), True
+    click(one, a, "a")
+    waits = until(lambda: "waits here" in refused[-1], 6) and over() == before and here() == {"report.csv": "mine", "report (1).csv": "/a"}
+    AWAY[0] = False
+    check("the connection is away when a file is there: it waits here, and goes over later", waits and until(lambda: sorted({*over()} - {*before}) == ["report (4).csv"], 9), waits, refused[-3:], over(), here())
     before, browser.LARGE = over(), 100_000
     click(one, a, "large"), one("Browser.setDownloadBehavior", a, **where), time.sleep(1), click(one, a, "large")
     said = hears(one)
@@ -662,7 +674,7 @@ if PART == "files":
     one("Browser.setDownloadBehavior", a, **where)
     [x.s.shutdown(socket.SHUT_RDWR) for x in (one, two)]
     saver = theirs.savers[PLAIN]
-    until(lambda: saver.asked is None, 5)
+    until(lambda: not saver.asked, 5)
     three = Cdp(at)
     c = three("Target.attachToTarget", targetId=next(iter(listed(three))), flatten=True)["sessionId"]
     click(three, c, "a")
