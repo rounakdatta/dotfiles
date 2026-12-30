@@ -354,7 +354,8 @@ check("one that is just being deleted loses none", everything(away) == everythin
 
 # What is kept is damaged, as after a hard reset, or gone: nothing that anybody wrote goes, on either side.
 def newest_file(side):
-    return max((x for x in glob.glob(f"{side.copy}/objects/??/*")), key=os.path.getmtime)
+    """(In a copy that was just begun anew, git may have packed them all.)"""
+    return max(glob.glob(f"{side.copy}/objects/??/*") or glob.glob(f"{side.copy}/objects/pack/*.pack"), key=os.path.getmtime)
 
 
 def back_by_one(side):
